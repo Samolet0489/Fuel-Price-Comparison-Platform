@@ -10,8 +10,10 @@ import psycopg
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_latest
 
 from .generated_prices import generated_price, generated_prices_enabled
+from .job_metrics import JobMetrics
 from .jobs import JobReceipt, JobStore, JobView
 from .models import StationCatalogue, Trip
 
@@ -22,6 +24,8 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     app.state.jobs = JobStore()
     app.state.jobs.initialize()
+    app.state.job_metrics = CollectorRegistry()
+    app.state.job_metrics.register(JobMetrics(app.state.jobs))
     worker = os.getenv("WORKER_URL", "http://127.0.0.1:8000")
     with httpx.Client(base_url=worker, timeout=5) as client:
         app.state.worker = client
@@ -49,6 +53,11 @@ def ready():
     with app.state.jobs.connect() as db:
         db.execute("SELECT id FROM trip_jobs LIMIT 1")
     return {"status": "ok"}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    return Response(generate_latest(app.state.job_metrics), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/stations", response_model=StationCatalogue, response_model_exclude_none=True)

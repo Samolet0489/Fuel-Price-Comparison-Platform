@@ -20,6 +20,7 @@ ANNOTATIONS = (LAST_CHANGE, FAILED_REGION, FAILED_SCENARIO, MOVE_PENDING, PREVIO
 PLAN_STARTED = "RECOVERY_TEST_PLAN_STARTED"
 ANTI_AFFINITY = {"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
     "labelSelector": {"matchLabels": {"app": "fuel-stop-worker"}},
+    "matchLabelKeys": ["pod-template-hash"],
     "topologyKey": "kubernetes.io/hostname",
 }]}}
 
@@ -200,9 +201,9 @@ def main():
             set_scenario(controls, paused)
             check_rollback(controls, api, paused, region)
             set_scenario(controls, paused)
-            # Settle the one-replica rollout before scaling. Two new replicas
-            # with hard anti-affinity cannot coexist with an old ready pod on
-            # only two worker nodes.
+            # Keep the two test replicas on different nodes. Scope the rule to
+            # their ReplicaSet so it allows both the initial and restored pod
+            # templates to roll out alongside it.
             patch_worker(region=None, replicas=1, command=worker_command(hold=True), affinity=ANTI_AFFINITY,
                          annotations={key: None for key in ANNOTATIONS})
             wait_for_rollout()

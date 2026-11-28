@@ -6,6 +6,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client.parser import text_string_to_metric_families
 
 psycopg = pytest.importorskip("psycopg", exc_type=ImportError)
 from psycopg import sql
@@ -91,6 +92,50 @@ def test_expired_attempt_is_requeued_and_attempt_count_is_bounded(store):
     assert second["worker_id"] == "second" and second["attempt_id"] != first["attempt_id"]
     assert store.finish(receipt.id, second["attempt_id"], JobError(status="worker_unavailable")) == "FAILED"
     assert store.claim({"third": "c"}) is None
+
+
+def test_job_metrics_count_claims_once_and_attribute_terminal_outcomes(store):
+    trip = Trip.model_validate(TRIP)
+    retry = store.submit(trip)
+    never_claimed = store.submit(trip)
+
+    def samples(client):
+        response = client.get("/metrics")
+        assert response.status_code == 200
+        return {
+            (sample.name, tuple(sorted(sample.labels.items()))): sample.value
+            for family in text_string_to_metric_families(response.text)
+            for sample in family.samples
+        }
+
+    with TestClient(app) as client:
+        assert samples(client)["fuel_job_queue_depth", ()] == 2
+        with store.connect() as db:
+            db.execute("UPDATE trip_jobs SET deadline_at = now() WHERE id = %s", (never_claimed.id,))
+        assert store.get(never_claimed.id).status == "FAILED"
+
+        first = store.claim({"first": "node-a"})
+        assert store.finish(retry.id, first["attempt_id"], JobError(status="worker_unavailable")) == "QUEUED"
+        queued = samples(client)
+        assert queued["fuel_job_queue_depth", ()] == 1
+        assert queued["fuel_job_retries_total", ()] == 0
+        assert queued["fuel_job_first_attempt_seconds_count", ()] == 1
+        assert queued["fuel_job_completion_seconds_count", ()] == 1
+
+        second = store.claim({"second": "node-b"})
+        assert samples(client)["fuel_job_retries_total", ()] == 1
+        plan = Plan(status="direct", mode="live", message="Route found")
+        assert store.finish(retry.id, second["attempt_id"], plan) == "SUCCEEDED"
+        final = samples(client)
+        assert final["fuel_job_queue_depth", ()] == 0
+        assert final["fuel_job_retries_total", ()] == 1
+        assert final["fuel_job_first_attempt_seconds_count", ()] == 1
+        assert final["fuel_job_first_attempt_seconds_sum", ()] == queued["fuel_job_first_attempt_seconds_sum", ()]
+        assert final["fuel_job_completion_seconds_count", ()] == 2
+        assert {labels: value for (name, labels), value in final.items() if name == "fuel_job_outcomes_total"} == {
+            (("status", "FAILED"), ("worker_node", "unassigned")): 1,
+            (("status", "SUCCEEDED"), ("worker_node", "node-b")): 1,
+        }
 
 
 def test_overall_deadline_applies_without_a_worker(store):
