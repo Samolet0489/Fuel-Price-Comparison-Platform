@@ -56,7 +56,7 @@ Invoke-Kube @('label', 'node', 'fuel-stop-sim-worker2', 'simulation.fuel-stop/ro
 Invoke-Checked docker @('build', '-t', 'fuel-stop-worker:0.2.0', '.')
 Invoke-Checked docker @('build', '-f', 'Dockerfile.jobs', '-t', 'fuel-stop-jobs:local', '.')
 Invoke-Checked $kind @('load', 'docker-image', '--name', 'fuel-stop-sim', 'fuel-stop-worker:0.2.0', 'fuel-stop-jobs:local')
-Invoke-Kube @('apply', '-f', 'deploy/kubernetes/base/namespace.yaml')
+Invoke-Kube @('apply', '-f', 'deploy/kubernetes/base/platform/namespace.yaml')
 $secrets = @(@{name = 'fuel-stop-db'; key = 'PGPASSWORD'})
 if (-not $RecoveryOnly) { $secrets += @{name = 'fuel-stop-monitoring'; key = 'admin-password'} }
 foreach ($secret in $secrets) {

@@ -65,10 +65,19 @@ async def probe(client: httpx.AsyncClient, url: str) -> tuple[str, str, str] | N
     return None
 
 
+def next_worker_order(workers: dict[str, str], last_worker: str | None) -> dict[str, str]:
+    identities = list(workers)
+    if last_worker in workers:
+        next_index = identities.index(last_worker) + 1
+        identities = identities[next_index:] + identities[:next_index]
+    return {identity: workers[identity] for identity in identities}
+
+
 async def run():
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     store = JobStore()
+    last_worker = None
     async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=5), trust_env=False) as client:
         while True:
             try:
@@ -77,11 +86,13 @@ async def run():
                     continue
                 observations = await asyncio.gather(*(probe(client, url) for url in await worker_urls()))
                 workers = {worker_id: (node, url) for worker_id, node, url in filter(None, observations)}
-                job = store.claim({worker_id: node for worker_id, (node, _) in workers.items()})
+                worker_nodes = {worker_id: node for worker_id, (node, _) in workers.items()}
+                job = store.claim(next_worker_order(worker_nodes, last_worker))
                 if job is None:
                     await asyncio.sleep(1)
                     continue
-                _, worker_url = workers[job["worker_id"]]
+                last_worker = job["worker_id"]
+                _, worker_url = workers[last_worker]
                 outcome = await dispatch(client, worker_url, job["trip"], job["attempt_seconds"])
                 status = store.finish(job["id"], job["attempt_id"], outcome)
                 if status:

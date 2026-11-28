@@ -33,7 +33,11 @@ jobs:
           diff requirements.lock /tmp/requirements.lock --ignore-matching-lines='^#'
           uv export --frozen --no-dev --group data --no-hashes --no-emit-project --format requirements-txt --output-file /tmp/requirements-data.lock
           diff requirements-data.lock /tmp/requirements-data.lock --ignore-matching-lines='^#'
+          uv export --frozen --no-dev --group jobs --no-hashes --no-emit-project --format requirements-txt --output-file /tmp/requirements-jobs.lock
+          diff requirements-jobs.lock /tmp/requirements-jobs.lock --ignore-matching-lines='^#'
       - run: docker build -t fuel-stop-worker:ci .
+      - name: Build API and controller image
+        run: docker build -f Dockerfile.jobs -t fuel-stop-jobs:ci .
       - run: docker compose --profile prepare build station-prepare
       - name: Container health smoke test
         id: container-smoke

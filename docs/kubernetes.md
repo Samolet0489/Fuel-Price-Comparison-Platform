@@ -115,11 +115,9 @@ cluster. Back up needed jobs before recreating it.
 - `deploy/kubernetes/local`: one worker, no cross-node anti-affinity, local routing
   PV/PVC, and API NodePort mapped to Windows localhost by kind.
 
-For two laptops, create a separate K3s overlay: publish application images to a
-registry, replace `imagePullPolicy: Never` and local tags, provision routing data
-on the appropriate nodes or shared storage, choose persistent database storage,
-and verify both node identities. Do not apply the local hostPath configuration
-unchanged to that cluster. Carbon-aware dispatch still needs application work.
+For two physical laptops, use the [K3s lab guide](k3s-two-laptops.md). Its
+overlay gives the workers separate Deployments and Services and includes a
+public API check that captures a successful job on each node.
 
 References: [kind quick start](https://kind.sigs.k8s.io/docs/user/quick-start/),
 [kind configuration](https://kind.sigs.k8s.io/docs/user/configuration/),

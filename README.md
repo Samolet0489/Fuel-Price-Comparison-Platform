@@ -163,8 +163,9 @@ Production never falls back to replay routes or a public demo routing server.
 - [Component walkthrough](docs/component-guide.md): adapter mapping, formulas, worked example and errors.
 - [Windows deployment guide](docs/deployment.md): preparation, Compose, local Python and troubleshooting.
 - [Kubernetes guide](docs/kubernetes.md): isolated local cluster, startup, storage and recovery checks.
+- [Two-laptop K3s guide](docs/k3s-two-laptops.md): independent workers, shared image versions and a public API check for both nodes.
 - [Regional placement lab](docs/simulation.md): simulated conditions, real worker relocation, Prometheus and Grafana.
-- [Austria-only routing decision](docs/adr/0002-local-osrm.md): why a country extract alone is insufficient.
+- [Architecture decisions](docs/adr): planner boundaries, local routing, persistent jobs, Kubernetes topologies, and carbon-aware placement.
 - [Authorised price dependency](docs/price-source.md): feed contract and access requirement.
 - [Verification record](docs/verification.md): measured results and untested items.
 - [Station retrieval](docs/station-retrieval.md): local catalogue, source date and known limits.

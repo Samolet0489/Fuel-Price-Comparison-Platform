@@ -168,9 +168,10 @@ class JobStore:
                     SELECT queued.id, picked.worker_id, picked.node
                     FROM trip_jobs AS queued
                     CROSS JOIN LATERAL (
-                        SELECT worker_id, node FROM unnest(%s::text[], %s::text[]) AS ready(worker_id, node)
+                        SELECT worker_id, node FROM unnest(%s::text[], %s::text[])
+                            WITH ORDINALITY AS ready(worker_id, node, priority)
                         WHERE ready.worker_id IS DISTINCT FROM queued.worker_id
-                        LIMIT 1
+                        ORDER BY priority LIMIT 1
                     ) AS picked
                     WHERE queued.status = 'QUEUED' AND queued.attempts < %s
                         AND queued.deadline_at > now()

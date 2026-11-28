@@ -11,7 +11,7 @@ psycopg = pytest.importorskip("psycopg", exc_type=ImportError)
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from fuel_stop.controller import dispatch, probe
+from fuel_stop.controller import dispatch, next_worker_order, probe
 from fuel_stop.jobs import JobError, JobStore
 from fuel_stop.models import Plan, Trip
 from fuel_stop.public_api import app
@@ -91,6 +91,19 @@ def test_expired_attempt_is_requeued_and_attempt_count_is_bounded(store):
     assert second["worker_id"] == "second" and second["attempt_id"] != first["attempt_id"]
     assert store.finish(receipt.id, second["attempt_id"], JobError(status="worker_unavailable")) == "FAILED"
     assert store.claim({"third": "c"}) is None
+
+
+def test_successive_jobs_can_use_both_ready_workers(store):
+    workers = {"worker-a": "node-a", "worker-b": "node-b"}
+    plan = Plan(status="direct", mode="live", message="Route found")
+    last_worker = None
+    for worker, node in [*workers.items(), ("worker-a", "node-a")]:
+        receipt = store.submit(Trip.model_validate(TRIP))
+        claim = store.claim(next_worker_order(workers, last_worker))
+        assert claim["id"] == receipt.id and claim["worker_id"] == worker
+        assert store.finish(receipt.id, claim["attempt_id"], plan) == "SUCCEEDED"
+        assert store.get(receipt.id).worker_node == node
+        last_worker = worker
 
 
 def test_overall_deadline_applies_without_a_worker(store):
