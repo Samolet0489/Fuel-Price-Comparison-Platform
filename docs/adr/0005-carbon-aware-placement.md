@@ -1,8 +1,8 @@
 # ADR 0005: Reconcile worker placement from simulated carbon conditions
 
 - Date: 28 November 2026
-- Status: Automatic signal, draining, and rollback implemented in the isolated
-  local carbon demo. Physical-node relocation awaits verification.
+- Status: Automatic signal, draining, and rollback verified in the local
+  carbon demo on virtual kind nodes.
 
 ## Context
 

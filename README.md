@@ -159,13 +159,14 @@ Production never falls back to replay routes or a public demo routing server.
 | Austria-wide map preparation | Existing full map and real route verified; station extraction now tested on that PBF |
 | Station lookup | Real local OSM catalogue; 465 eligible Austrian stations, no runtime HTTP lookup |
 | Fuel prices | Generated prices for every station with a regeneration button, plus optional observed prices |
-| Monitoring | Existing Prometheus metrics and Grafana queries retained |
-| Placement lab | Separate virtual-region cluster with simulated price/carbon controls, real worker scheduling, Prometheus and Grafana |
-| Kubernetes | Full single-node kind deployment and live verification scripts; see the Kubernetes guide for verification status and multi-node limits |
-| CI | Offline tests, Compose validation and worker image smoke test; GitHub run pending |
+| Monitoring | Prometheus and Grafana show carbon reading age, actual pod placement, relocation outcomes, queue depth, retries, and trip activity |
+| Placement lab | Automatic simulated carbon feed, worker draining, stale-signal hold, and rollback verified in the local kind lab |
+| Kubernetes | Single-node kind for development. The K3s application overlay completed a public API trip on each of two virtual kind nodes, the accepted assessment setup |
+| CI/CD | GitHub Actions tests and builds the app, publishes both commit-tagged images to GHCR, deploys their digests to a temporary kind cluster, and verifies a public API trip |
 
 ## Understand and present it
 
+- [Demo and assessment evidence](docs/demo.md) includes the map example, two-worker results, Grafana views, CI/CD run, and contribution links.
 - [UML architecture diagrams](docs/architecture.md) cover use cases, the trip planning sequence, and the system components.
 - [Component walkthrough](docs/component-guide.md): adapter mapping, formulas, worked example and errors.
 - [Windows deployment guide](docs/deployment.md): preparation, Compose, local Python and troubleshooting.
