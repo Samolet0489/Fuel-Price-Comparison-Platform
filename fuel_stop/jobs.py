@@ -1,6 +1,8 @@
 """PostgreSQL storage shared by the public API and the job controller."""
+import json
 import os
 from datetime import datetime
+from hashlib import sha256
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -8,7 +10,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from .models import Model, Plan, Trip
+from .models import Model, Plan, PlanningInputs, Trip
 
 JobStatus = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"]
 JOB_SECONDS = 90
@@ -44,6 +46,9 @@ class JobView(Model):
     attempt_id: UUID | None
     worker_id: str | None
     worker_node: str | None
+    catalogue_version: str | None = None
+    price_revision: int | None = None
+    input_sampled_at: datetime | None = None
     result: Plan | None
     error: JobError | None
 
@@ -66,6 +71,12 @@ class JobStore:
                 )
                 """)
             db.execute("INSERT INTO fuel_price_state DEFAULT VALUES ON CONFLICT DO NOTHING")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS station_catalogue_versions (
+                    version text PRIMARY KEY,
+                    catalogue jsonb NOT NULL
+                )
+                """)
             db.execute("""
                 CREATE TABLE IF NOT EXISTS worker_drains (
                     prefix text PRIMARY KEY,
@@ -96,7 +107,10 @@ class JobStore:
                     ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS attempt_id uuid,
                     ADD COLUMN IF NOT EXISTS worker_id text,
-                    ADD COLUMN IF NOT EXISTS worker_node text
+                    ADD COLUMN IF NOT EXISTS worker_node text,
+                    ADD COLUMN IF NOT EXISTS price_revision bigint,
+                    ADD COLUMN IF NOT EXISTS catalogue_version text REFERENCES station_catalogue_versions(version),
+                    ADD COLUMN IF NOT EXISTS input_snapshot jsonb
                 """)
             db.execute("""
                 UPDATE trip_jobs SET deadline_at = created_at + %s * interval '1 second',
@@ -124,8 +138,8 @@ class JobStore:
         receipt = JobReceipt(id=uuid4())
         with self.connect() as db:
             db.execute("""
-                INSERT INTO trip_jobs (id, trip, deadline_at)
-                VALUES (%s, %s, now() + %s * interval '1 second')
+                INSERT INTO trip_jobs (id, trip, deadline_at, price_revision)
+                SELECT %s, %s, now() + %s * interval '1 second', revision FROM fuel_price_state WHERE singleton
                 """, (receipt.id, Jsonb(trip.model_dump(mode="json")), JOB_SECONDS))
         return receipt
 
@@ -134,7 +148,10 @@ class JobStore:
             self.expire(db, job_id)
             row = db.execute("""
                 SELECT id, status, created_at, started_at, finished_at, deadline_at,
-                    attempts, attempt_id, worker_id, worker_node, result, error
+                    attempts, attempt_id, worker_id, worker_node, result, error, catalogue_version,
+                    CASE WHEN input_snapshot->'observed_quotes' IS DISTINCT FROM 'null'::jsonb
+                        AND input_snapshot IS NOT NULL THEN NULL ELSE price_revision END AS price_revision,
+                    input_snapshot->>'sampled_at' AS input_sampled_at
                 FROM trip_jobs WHERE id = %s
                 """, (job_id,)).fetchone()
         return JobView.model_validate(row) if row is not None else None
@@ -182,6 +199,38 @@ class JobStore:
         with self.connect() as db:
             return bool(db.execute("DELETE FROM worker_drains WHERE prefix = %s", (prefix,)).rowcount)
 
+    def planning_inputs(self, job_id: UUID) -> PlanningInputs | None:
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT versions.catalogue, job.input_snapshot
+                FROM trip_jobs AS job
+                JOIN station_catalogue_versions AS versions ON versions.version = job.catalogue_version
+                WHERE job.id = %s
+                """, (job_id,)).fetchone()
+        return PlanningInputs.model_validate({"catalogue": row["catalogue"], **row["input_snapshot"]}) if row else None
+
+    def pin_inputs(self, job_id: UUID, attempt_id: UUID, inputs: PlanningInputs) -> bool:
+        snapshot = inputs.model_dump(mode="json")
+        catalogue = snapshot.pop("catalogue")
+        version = sha256(json.dumps(catalogue, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        with self.connect() as db:
+            job = db.execute("""
+                SELECT catalogue_version FROM trip_jobs
+                WHERE id = %s AND attempt_id = %s AND status = 'RUNNING' AND attempt_deadline > clock_timestamp()
+                FOR UPDATE
+                """, (job_id, attempt_id)).fetchone()
+            if job is None:
+                return False
+            if job["catalogue_version"] is None:
+                db.execute("""
+                    INSERT INTO station_catalogue_versions (version, catalogue)
+                    VALUES (%s, %s) ON CONFLICT DO NOTHING
+                    """, (version, Jsonb(catalogue)))
+                db.execute("""
+                    UPDATE trip_jobs SET catalogue_version = %s, input_snapshot = %s WHERE id = %s
+                    """, (version, Jsonb(snapshot), job_id))
+            return True
+
     def claim(self, workers: dict[str, str]):
         with self.connect() as db:
             if not workers:
@@ -209,9 +258,10 @@ class JobStore:
                 UPDATE trip_jobs AS job SET status = 'RUNNING', started_at = COALESCE(job.started_at, now()),
                     attempts = job.attempts + 1, attempt_id = %s,
                     attempt_deadline = least(job.deadline_at, now() + %s * interval '1 second'),
-                    worker_id = next_job.worker_id, worker_node = next_job.node
+                    worker_id = next_job.worker_id, worker_node = next_job.node,
+                    price_revision = COALESCE(job.price_revision, (SELECT revision FROM fuel_price_state WHERE singleton))
                 FROM next_job WHERE job.id = next_job.id
-                RETURNING job.id, job.trip, job.attempt_id, job.worker_id,
+                RETURNING job.id, job.trip, job.attempt_id, job.worker_id, job.price_revision,
                     extract(epoch FROM job.attempt_deadline - clock_timestamp())::float AS attempt_seconds
                 """, (list(workers), list(workers.values()), MAX_ATTEMPTS, uuid4(), ATTEMPT_SECONDS)).fetchone()
 

@@ -5,7 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .boundary import AustriaBoundary
-from .models import Point, Station, Trip
+from .models import Point, Station, StationCatalogue, Trip
 from .planner import DependencyUnavailable
 
 SOURCE = "OpenStreetMap / local Austria PBF"
@@ -30,10 +30,14 @@ class LocalStations:
     source = SOURCE
     data_timestamp: datetime | None = None
 
-    def __init__(self, path: str, boundary: AustriaBoundary):
+    def __init__(self, path: str | StationCatalogue, boundary: AustriaBoundary):
         self.path, self.boundary = path, boundary
 
     def load(self) -> list[Station]:
+        if isinstance(self.path, StationCatalogue):
+            self.source = self.path.source
+            self.data_timestamp = self.path.data_timestamp
+            return self.path.stations
         try:
             data = json.loads(Path(self.path).read_text(encoding="utf-8"))
             if data["schema_version"] != 1 or data["source"] != SOURCE:
@@ -63,3 +67,13 @@ class LocalStations:
         # Later stops may be beyond the range of the fuel already in the tank.
         return sorted((s for s in self.load() if trip.fuel_type in s.fuel_types
                        and self.boundary.covers_point(s.point)), key=lambda s: s.id)
+
+
+class CapturedCandidates:
+    def __init__(self, catalogue: StationCatalogue):
+        self.catalogue = catalogue
+        self.source = catalogue.source
+        self.data_timestamp = catalogue.data_timestamp
+
+    def candidates(self, trip, direct):
+        return self.catalogue.stations

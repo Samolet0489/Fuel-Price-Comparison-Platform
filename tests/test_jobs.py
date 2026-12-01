@@ -12,7 +12,7 @@ psycopg = pytest.importorskip("psycopg", exc_type=ImportError)
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from fuel_stop.controller import dispatch, next_worker_order, probe
+from fuel_stop.controller import complete_job, dispatch, next_worker_order, probe
 from fuel_stop.jobs import JobError, JobStore
 from fuel_stop.models import Plan, Trip
 from fuel_stop.public_api import app
@@ -92,6 +92,49 @@ def test_expired_attempt_is_requeued_and_attempt_count_is_bounded(store):
     assert second["worker_id"] == "second" and second["attempt_id"] != first["attempt_id"]
     assert store.finish(receipt.id, second["attempt_id"], JobError(status="worker_unavailable")) == "FAILED"
     assert store.claim({"third": "c"}) is None
+
+
+def test_retry_reuses_pinned_inputs_when_catalogue_and_prices_change(store):
+    import json
+
+    snapshot = {
+        "catalogue": {"source": "Test", "data_timestamp": "2026-11-01T00:00:00Z", "stations": []},
+        "sampled_at": "2026-11-01T12:00:00Z", "supports_multi_stop": True, "price_source": "Generated",
+        "observed_quotes": None,
+    }
+    submitted = store.submit(Trip.model_validate(TRIP))
+    assert store.regenerate_prices() == 1
+    requested = []
+
+    def handler(request):
+        if request.url.path == "/planning-inputs":
+            assert request.url.host == "first"
+            return httpx.Response(200, json=snapshot)
+        assert request.url.path == "/plan/pinned"
+        requested.append(json.loads(request.content))
+        if request.url.host == "first":
+            return httpx.Response(503, json={"detail": {"status": "routing_unavailable"}})
+        return httpx.Response(200, json={"status": "direct", "mode": "live", "message": "done"})
+
+    async def verify():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            first = store.claim({"first": "a"})
+            await complete_job(client, store, "http://first", first)
+            job = store.get(submitted.id)
+            version = job.catalogue_version
+            assert version and job.price_revision == 0 and job.status == "QUEUED"
+            snapshot["catalogue"]["source"] = "Changed catalogue"
+            assert store.regenerate_prices() == 2
+            second = store.claim({"second": "b"})
+            await complete_job(client, store, "http://second", second)
+            done = store.get(submitted.id)
+            assert done.status == "SUCCEEDED" and done.catalogue_version == version
+            assert done.price_revision == 0
+
+    asyncio.run(verify())
+    assert len(requested) == 2 and requested[0] == requested[1]
+    assert requested[1]["inputs"]["catalogue"]["source"] == "Test"
+    assert requested[1]["price_revision"] == 0
 
 
 def test_successive_jobs_can_use_both_ready_workers(store):

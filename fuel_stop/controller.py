@@ -8,23 +8,16 @@ import httpx
 import psycopg
 
 from .jobs import JobError, JobStore
-from .models import Plan
+from .models import Plan, PlanningInputs
 
 logger = logging.getLogger(__name__)
 
 
-async def dispatch(client: httpx.AsyncClient, worker_url: str, trip: dict, seconds: float) -> Plan | JobError:
-    try:
-        response = await asyncio.wait_for(client.post(f"{worker_url}/plan", json=trip), timeout=seconds)
-    except (TimeoutError, httpx.TimeoutException):
-        return JobError(status="worker_timeout")
-    except httpx.RequestError:
-        return JobError(status="worker_unavailable")
-
+def worker_error(response: httpx.Response) -> JobError:
+    if response.status_code == 404:
+        return JobError(status="worker_unavailable", upstream_http_status=404)
     try:
         payload = response.json()
-        if response.status_code == 200:
-            return Plan.model_validate(payload)
         if isinstance(payload, dict) and isinstance(payload.get("detail"), dict):
             status = payload["detail"].get("status")
             if isinstance(status, str) and status.isidentifier() and len(status) <= 80:
@@ -32,6 +25,47 @@ async def dispatch(client: httpx.AsyncClient, worker_url: str, trip: dict, secon
     except ValueError:
         pass
     return JobError(status="invalid_worker_response", upstream_http_status=response.status_code)
+
+
+async def dispatch(client: httpx.AsyncClient, worker_url: str, trip: dict, seconds: float,
+                   *, inputs: PlanningInputs | None = None, price_revision: int = 0) -> Plan | JobError:
+    path = "/plan" if inputs is None else "/plan/pinned"
+    payload = trip if inputs is None else {
+        "trip": trip, "inputs": inputs.model_dump(mode="json"), "price_revision": price_revision,
+    }
+    try:
+        response = await asyncio.wait_for(client.post(worker_url + path, json=payload), timeout=seconds)
+    except (TimeoutError, httpx.TimeoutException):
+        return JobError(status="worker_timeout")
+    except httpx.RequestError:
+        return JobError(status="worker_unavailable")
+
+    if response.status_code != 200:
+        return worker_error(response)
+    try:
+        return Plan.model_validate(response.json())
+    except ValueError:
+        return JobError(status="invalid_worker_response", upstream_http_status=200)
+
+
+async def plan_job(client, store, worker_url, job):
+    async with asyncio.timeout(job["attempt_seconds"]):
+        inputs = store.planning_inputs(job["id"])
+        if inputs is None:
+            response = await client.post(f"{worker_url}/planning-inputs", json=job["trip"])
+            if response.status_code != 200:
+                return worker_error(response)
+            try:
+                captured = PlanningInputs.model_validate(response.json())
+            except ValueError:
+                return JobError(status="invalid_worker_response", upstream_http_status=200)
+            if not store.pin_inputs(job["id"], job["attempt_id"], captured):
+                return JobError(status="worker_timeout")
+            inputs = store.planning_inputs(job["id"])
+            if inputs is None:
+                return JobError(status="planning_inputs_unavailable", upstream_http_status=503)
+        return await dispatch(client, worker_url, job["trip"], job["attempt_seconds"],
+                              inputs=inputs, price_revision=job["price_revision"])
 
 
 async def worker_urls() -> list[str]:
@@ -74,8 +108,13 @@ def next_worker_order(workers: dict[str, str], last_worker: str | None) -> dict[
 
 
 async def complete_job(client, store, worker_url, job):
-    outcome = await dispatch(client, worker_url, job["trip"], job["attempt_seconds"])
     try:
+        try:
+            outcome = await plan_job(client, store, worker_url, job)
+        except (TimeoutError, httpx.TimeoutException):
+            outcome = JobError(status="worker_timeout")
+        except httpx.RequestError:
+            outcome = JobError(status="worker_unavailable")
         status = store.finish(job["id"], job["attempt_id"], outcome)
     except psycopg.Error as exc:
         logger.error("Trip database operation failed (%s)", type(exc).__name__)

@@ -190,7 +190,7 @@ class OSMStations:
     def check_ready(self):
         self.query("[out:json][timeout:1];node(1);out count;", timeout=0.75)
 
-    def candidates(self, trip: Trip, direct: Route) -> list[Station]:
+    def candidates(self, trip: Trip, direct: Route | None = None) -> list[Station]:
         # Any feasible first stop must lie within the car's straight-line range.
         # This safe superset avoids an arbitrary narrow route corridor.
         reachable_km = max(Decimal(0), trip.current_fuel_l - trip.minimum_buffer_l) * 100 / trip.consumption_l_per_100km
@@ -236,10 +236,26 @@ class GeneratedPrices:
             revision = payload.get("revision") if isinstance(payload, dict) else None
             if type(revision) is not int or revision < 0:
                 raise DependencyUnavailable("prices", "invalid_price_revision")
-        generated_at = datetime.now(timezone.utc)
-        return [Quote(station_id=station.id, fuel_type=fuel_type,
-                      eur_per_l=generated_price(station.id, fuel_type, revision), observed_at=generated_at)
-                for station in stations if fuel_type in station.fuel_types]
+        return generated_quotes(stations, fuel_type, revision, datetime.now(timezone.utc))
+
+
+def generated_quotes(stations, fuel_type, revision, generated_at):
+    return [Quote(station_id=station.id, fuel_type=fuel_type,
+                  eur_per_l=generated_price(station.id, fuel_type, revision), observed_at=generated_at)
+            for station in stations if fuel_type in station.fuel_types]
+
+
+class PinnedPrices:
+    def __init__(self, inputs, revision):
+        self.inputs = inputs
+        self.revision = revision
+        self.source = inputs.price_source
+        self.retrieved_at = inputs.price_retrieved_at
+
+    def quotes(self, fuel_type):
+        if self.inputs.observed_quotes is not None:
+            return self.inputs.observed_quotes
+        return generated_quotes(self.inputs.catalogue.stations, fuel_type, self.revision, self.inputs.sampled_at)
 
 
 class AuthorisedPrices:

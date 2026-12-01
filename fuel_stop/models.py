@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 class Model(BaseModel):
@@ -78,6 +78,21 @@ class Quote(Model):
         if self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
             raise ValueError("observed_at requires a timezone")
         return self
+
+
+class PlanningInputs(Model):
+    catalogue: StationCatalogue
+    supports_multi_stop: bool
+    sampled_at: AwareDatetime
+    price_source: str
+    price_retrieved_at: datetime | None = None
+    observed_quotes: list[Quote] | None = None
+
+
+class PinnedPlanRequest(Model):
+    trip: Trip
+    inputs: PlanningInputs
+    price_revision: int = Field(ge=0)
 
 
 class PricedStop(Model):
