@@ -64,6 +64,12 @@ Open [public API documentation](http://127.0.0.1:8001/docs). A
 finished result or error. `prices_unavailable` is a successful planning
 outcome when the worker found a feasible stop.
 
+The job result includes `fuel_burned_l` for routes, and the map shows quote
+age where a price has a timestamp. Job details include `attempt_history`,
+`catalogue_version`, `input_sampled_at`, and the generated `price_revision`.
+A retry reuses the captured catalogue and price inputs. Older jobs retain
+their original results and may have no recorded attempt or input history.
+
 Refueling results include an ordered `stops` array with each station, arrival
 fuel, amount to buy, and departure fuel. The map numbers the stops on the route.
 Trips with one stop still include the top-level `station` field. Multi-stop
