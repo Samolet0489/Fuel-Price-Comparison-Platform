@@ -5,9 +5,9 @@ cluster on Docker Desktop. It includes the public API/web map, controller,
 PostgreSQL, one planner worker and OSRM. Compose remains available on port 8001;
 Kubernetes uses port **18001**. No application logic changes are required.
 
-This is a development deployment. Two physical laptops, carbon-aware placement,
-cluster failover, monitoring installation and an authorized price feed are later
-milestones. Two worker replicas alone do not make PostgreSQL or OSRM highly available.
+This setup is for development. The [automatic carbon demo](simulation.md#automatic-carbon-demo)
+runs on one host with two virtual worker nodes and a separate infrastructure
+node. It includes carbon-aware dispatch, worker relocation, and monitoring.
 
 Verified on 21 November 2026: live direct/low-fuel jobs, served HTML, 465 catalogue
 stations, worker replacement and retained job results after PostgreSQL pod
@@ -107,17 +107,18 @@ The API port and routing-data host path are fixed when the cluster is created.
 Passing a different `-Port` on a later startup does not reconfigure an existing
 cluster. Back up needed jobs before recreating it.
 
-## Manifest layout and next milestone
+## Manifest layout and assessment
 
 - `deploy/kubernetes/base`: namespace, worker, OSRM and job services. The base
   retains the original two-worker cross-node anti-affinity intent and expects
   routing storage plus a database Secret supplied by the installation.
 - `deploy/kubernetes/local`: one worker, no cross-node anti-affinity, local routing
   PV/PVC, and API NodePort mapped to Windows localhost by kind.
-
-For two physical laptops, use the [K3s lab guide](k3s-two-laptops.md). Its
-overlay gives the workers separate Deployments and Services and includes a
-public API check that captures a successful job on each node.
+- `deploy/kubernetes/carbon-demo`: mobile and reserve workers on virtual nodes,
+  timestamped carbon readings, and the assessment monitoring stack.
+- `deploy/kubernetes/k3s`: independent worker Deployments and Services used in
+  the [two-node acceptance check](verification.md#two-node-deployment-acceptance-1-december-2026)
+  on kind. Each virtual node completed a public API trip.
 
 References: [kind quick start](https://kind.sigs.k8s.io/docs/user/quick-start/),
 [kind configuration](https://kind.sigs.k8s.io/docs/user/configuration/),

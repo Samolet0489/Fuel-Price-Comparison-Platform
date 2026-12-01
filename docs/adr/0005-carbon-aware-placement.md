@@ -1,64 +1,55 @@
-# ADR 0005: Reconcile worker placement from simulated carbon conditions
+# ADR 0005: Use simulated carbon readings for trip dispatch and worker placement
 
 - Date: 28 November 2026
-- Status: Automatic signal, draining, and rollback verified in the local
-  carbon demo on virtual kind nodes.
+- Status: Carbon-aware dispatch, automatic relocation, and rollback verified
+  in the carbon demo on virtual kind nodes.
 
 ## Context
 
-The course demo needs to show how a change in regional carbon intensity
-triggers a worker move. Operators need to see the signal, the requested
-placement, and the node where a ready worker actually runs. Active trip jobs
-also need a defined recovery path during a move or failure.
+The assessment uses two virtual worker nodes on one host. The same carbon
+reading informs two decisions with different costs. Assigning the next trip
+to an existing worker is cheap. Moving a worker changes available capacity and
+requires Kubernetes to replace a pod safely. Operators need to see the signal,
+the assigned worker, and the actual placement.
 
 ## Decision
 
-Keep the placement controller separate from the trip job controller. The
-placement controller evaluates eligible Kubernetes nodes and patches the
-planner Deployment's scheduling selector. Kubernetes rolls out the replacement.
-The job controller keeps checking worker readiness and dispatching trip
-attempts. Prometheus and Grafana expose the configured simulated conditions
-and observed worker placement separately.
+Keep dispatch and placement in separate controllers. In `-CarbonDemo`, the
+simulator sends timestamped regional readings to the placement controller. The
+trip job controller reads its `GET /api/state` endpoint for the readings and
+node-to-region mapping. It prefers the lower-intensity node when eligible
+workers are available in both regions. Readiness, capacity, and drain checks
+still govern worker eligibility. Equal readings use round-robin to break
+ties. A missing, stale, or unavailable feed or incomplete node mapping falls
+back to round-robin. Readings are stale after 12 seconds.
 
-The local lab reads operator-entered carbon or electricity-price values from
-a scenario ConfigMap and reacts automatically to qualifying changes. It uses
-a 10% improvement threshold and a 30-second cooldown for voluntary moves.
-The controller observes rollout progress and can restore the previous
-eligible placement after a failed rollout.
+The placement controller requires at least a 20% improvement sustained for
+10 seconds and a 60-second cooldown between moves. PostgreSQL stops new
+assignments to the mobile Deployment while its active work finishes. The reserve
+worker continues serving trips. A drain that hits the 20-second timeout is
+cancelled. Once the drain finishes, the placement controller changes the
+Deployment's node selector. It checks the replacement's node, readiness, and
+image digest before resuming assignments. A failed rollout restores the
+previous placement when it is still eligible. Stale readings hold placement.
 
 ## Alternatives and trade-offs
 
-Moving pods manually gives the operator control but breaks the link between
-the signal and the scheduling decision. Preferring an existing worker at job
-dispatch would avoid a rollout and may suit workloads already deployed in
-both regions. The course demo also needs to show automatic redeployment.
-The controller-based approach makes the decision and resulting placement
-observable, at the cost of rollout delay and coordination with active jobs.
+Round-robin is a reliable baseline when the signal is unavailable. Carbon
+preference adds a read of the simulator state to dispatch when workers span
+both regions. The request has a one-second timeout, so a slow simulator adds
+bounded latency to assignment. A sustained improvement threshold and a
+cooldown limit unnecessary pod rollouts. Draining and rollback add
+coordination but let the reserve continue serving work during a move.
 
-Simulated intensity makes the demonstration repeatable. It represents a
-regional input in grams of CO₂ equivalent per kilowatt-hour. Measuring actual
-emissions would also require energy use and appropriate carbon data.
-
-## Automatic checkpoint demo
-
-The simulator publishes timestamped readings automatically. The checkpoint
-overlay requires a 20% improvement sustained for 10 seconds and a 60-second
-cooldown. When readings are stale, placement holds and the job controller
-continues using healthy workers. PostgreSQL coordinates the drain with job
-claiming for the mobile Deployment, including replacement pods. A separate
-reserve Deployment continues serving jobs while active work finishes.
-The controller cancels the move on drain timeout. It resumes assignments
-after checking the replacement's node, readiness, and image digest.
-Grafana exposes reading age, job activity, and the relocation lifecycle.
+Simulated intensity in grams of CO₂ equivalent per kilowatt-hour makes the
+assessment repeatable. Grafana shows the signal, its age, job activity, and
+actual placement. Estimating emissions would require measuring energy use and
+using appropriate carbon data.
 
 ## Verification
 
-The [local placement lab](../simulation.md) verified that a change to the
-simulated conditions caused a real pod rollout between virtual nodes.
-The [recovery check](../../scripts/check_recovery.py) demonstrated rollback
-after a readiness failure and successful retry on another worker after an
-interruption. The [automatic demo script](../../scripts/run_carbon_demo.py)
-exercises a drained move, stale-reading hold, and recovery from an injected
-readiness fault. The two-laptop overlay has separate worker Services
-([ADR 0004](0004-kubernetes-topologies.md)). The automatic demo currently
-runs on virtual kind nodes.
+The [automatic demo script](../../scripts/run_carbon_demo.py) verifies the
+cleaner-node preference, round-robin after the feed goes stale, and dispatch
+to the other node after the signal flips. It also checks the drained move,
+stale-placement hold, and a successful trip after rollback. See the
+[demo guide](../demo.md) and [topology decision](0004-kubernetes-topologies.md).

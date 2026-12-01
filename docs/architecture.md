@@ -39,11 +39,13 @@ attempt history. Workers access the required trip inputs through the controller'
 requests and their local files.
 
 In the automatic placement lab, the simulator publishes timestamped readings.
-The trip job controller reads the simulator state and prefers eligible workers
-on the node with lower carbon intensity. Equal or unusable readings use
+The trip job controller reads the placement controller's `GET /api/state`
+endpoint for the carbon readings and node-to-region mapping. It prefers eligible
+workers on the lower-intensity node. Equal, stale, or unavailable readings use
 round-robin.
-When the 20% improvement lasts 10 seconds and the 60-second cooldown permits a
-move, the placement controller pauses new assignments to the mobile worker
+
+When an improvement of at least 20% lasts 10 seconds and the 60-second cooldown
+permits a move, the placement controller pauses new assignments to the mobile worker
 through PostgreSQL, waits for active work, and patches the Deployment through
 Kubernetes. The reserve worker can continue taking jobs. Once the replacement is
 ready and verified, assignments resume. With stale readings placement holds.
@@ -56,10 +58,10 @@ metrics.
 [Editable PlantUML source](uml/components.puml) ·
 [Carbon placement decision](adr/0005-carbon-aware-placement.md)
 
-The automatic placement lab runs on virtual kind nodes. The separate K3s
-application overlay also passed the accepted two-node assessment in kind.
-It gives each worker its own Deployment and Service. Both workers completed a
-trip. PostgreSQL and OSRM run on node A, so both workers depend on it.
+The assessment lab uses two virtual worker nodes and a shared infrastructure
+node in kind on one host. The separate two-node acceptance check used the K3s
+application overlay in kind, with one Deployment and Service per worker. Both
+workers completed a trip. In that setup, PostgreSQL and OSRM ran on node A.
 
 [Kubernetes topology decision](adr/0004-kubernetes-topologies.md) ·
 [Two-node verification](verification.md#two-node-deployment-acceptance-1-december-2026)

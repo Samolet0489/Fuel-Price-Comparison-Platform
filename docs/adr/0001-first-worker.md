@@ -19,7 +19,7 @@ and cost ranking deterministically. Keep trip persistence outside the worker.
 The first design selected hosted OpenRouteService and one worker Deployment
 with two replicas constrained to different nodes. [ADR 0002](0002-local-osrm.md)
 replaced hosted routing with local OSRM. [ADR 0004](0004-kubernetes-topologies.md)
-replaced the shared Deployment topology for the two-laptop target.
+replaced the shared Deployment topology for the virtual-node assessment.
 [ADR 0003](0003-persistent-trip-jobs.md) records the later public API and database
 boundary. [ADR 0005](0005-carbon-aware-placement.md) records worker placement.
 

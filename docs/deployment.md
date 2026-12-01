@@ -170,18 +170,18 @@ and configured station source, then probes the OSRM graph. It returns 503 when
 any of those checks fails. A price feed is optional for readiness. The boundary
 is cached after loading, so restart the worker after replacing it.
 
-## Monitoring, CI and Kubernetes boundary
+## Kubernetes assessment deployment
 
-The existing `/metrics` endpoint and provider failure/latency metrics remain.
-Grafana queries are in [monitoring](monitoring.md). No monitoring stack is installed.
-CI runs offline tests, validates Compose, checks the dependency export, builds the
-worker and checks container liveness. It does not download the country map.
+Use the [automatic carbon demo](simulation.md#automatic-carbon-demo) for the
+assessment. In PowerShell 7, run `./scripts/start_simulation.ps1 -CarbonDemo`
+after preparing the Austria graph and installing kind. The lab runs two virtual
+worker nodes and a shared infrastructure node on one host. It includes Prometheus
+and Grafana for regional readings, worker placement, and trip outcomes.
 
-The [Kubernetes guide](kubernetes.md) describes the full single-node kind setup
-in `deploy/kubernetes/local`, including OSRM, routing storage, PostgreSQL, the
-public API and controller. The reusable worker manifest has moved to
-`deploy/kubernetes/base/worker.yaml`. The local overlay uses one worker; two-laptop
-execution still requires a separate storage/network/image distribution setup.
+Use the [single-node kind guide](kubernetes.md) for development with one
+worker. The [verification record](verification.md#two-node-deployment-acceptance-1-december-2026)
+documents the separate acceptance run, with one successful API trip on each
+of two virtual nodes.
 
 ## Sources
 
@@ -211,8 +211,8 @@ The workflow uses the automatic `GITHUB_TOKEN` with package write access
 for publishing and package read access for the deployment. The packages
 must grant this repository Actions access if they were created separately.
 The deployment job creates its registry and PostgreSQL Secrets in the
-temporary cluster and removes the cluster when the job ends. The physical
-two-laptop lab uses the [K3s guide](k3s-two-laptops.md).
+temporary cluster and removes the cluster when the job ends. The
+[assessment demo](demo.md) links to the recorded workflow results.
 
 To run the same acceptance check against an existing Austria deployment:
 

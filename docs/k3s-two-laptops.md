@@ -1,5 +1,8 @@
 # FuelRoute on two laptops with K3s
 
+This runbook documents the earlier physical deployment design. The current
+[assessment demo](demo.md) runs on virtual kind nodes on one host.
+
 Use a dedicated K3s lab with one Linux VM on each physical laptop. Laptop A runs
 the K3s server, PostgreSQL, the public API, the controller, OSRM and worker A.
 Laptop B joins as a K3s agent and runs worker B. Each worker has its own Deployment

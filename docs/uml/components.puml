@@ -38,6 +38,7 @@ Worker ..> OSRM : road routes
 Worker ..> Data : reads local files
 
 Feed ..> Placement : timestamped readings
+Dispatch ..> Placement : read carbon state
 Placement ..> DB : drain state and placement history
 Placement ..> Kube : observe pods and patch Deployment
 Grafana ..> Prom : query metrics

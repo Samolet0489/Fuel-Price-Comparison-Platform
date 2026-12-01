@@ -1,5 +1,10 @@
 # FuelRoute assessment demo
 
+The assessment covers Austrian trip planning, carbon-aware dispatch, automatic
+worker relocation, monitoring, and CI/CD. The live demo uses two virtual kind
+worker nodes on one host. Forecasting and the physical two-laptop deployment
+were dropped from the project scope.
+
 ## Plan a trip on the map
 
 Start the [automatic placement lab](simulation.md#automatic-carbon-demo) and
@@ -17,9 +22,9 @@ for the application. Regenerating prices can change which station wins.
 
 ## Show that both workers complete jobs
 
-The K3s application overlay ran on two virtual kind nodes, the accepted
-assessment setup. Each worker had its own Deployment and Service. Both used the
-same image and completed a live Vienna → Graz trip through the public API.
+In a separate acceptance run, the K3s application overlay ran on two virtual
+kind nodes. Each worker had its own Deployment and Service. Both used the same
+image and completed a live Vienna → Graz trip through the public API.
 
 | Virtual node | Successful job ID |
 |---|---|
@@ -28,19 +33,28 @@ same image and completed a live Vienna → Graz trip through the public API.
 
 [Acceptance record with pod names and image digest](verification.md#two-node-deployment-acceptance-1-december-2026)
 
-## Demonstrate automatic relocation and rollback
+## Demonstrate carbon-aware dispatch, relocation, and rollback
 
 Open the [placement page](http://127.0.0.1:28010/) and the
 [Grafana dashboard](http://127.0.0.1:23000/d/fuel-placement). Wait for the map
 examples to finish, then run the automatic scenario from the repository root.
 
 ```powershell
-uv run --frozen --group jobs python -u -m scripts.run_carbon_demo
+uv run --frozen python -u -m scripts.run_carbon_demo
 ```
 
-In the recorded run, the simulator made the Austria-labelled node more
-favourable. The controller waited for **20% improvement sustained for
-10 seconds**. The active mobile job `a0d7483c-8184-4248-b985-26ba31827cc1`
+With the workers on separate nodes, the script sends two consecutive trips to
+the cleaner Germany-labelled node, then pauses the readings and checks that
+assignments return to round-robin.
+After a signal flip, a trip starts on the cleaner Austria-labelled node. The
+script uses that active trip to demonstrate draining before redeployment, then
+checks the stale-placement hold and successful rollback. See the [run
+record](verification.md#carbon-aware-dispatch-and-relocation-1-december-2026)
+for the verified job IDs.
+
+In the earlier run shown in the screenshots below, the simulator made the
+Austria-labelled node more favourable. The controller waited for **20%
+improvement sustained for 10 seconds**. The active mobile job `a0d7483c-8184-4248-b985-26ba31827cc1`
 finished before the move, while the reserve completed
 `7bc262e8-7449-4973-8601-5b0beca613b0` during the drain. The replacement became
 ready in Austria. Placement held when readings became stale through the
@@ -80,12 +94,3 @@ authors and the individual commits.
 
 [UML use-case, sequence, and component diagrams](architecture.md) ·
 [Architecture decision records](adr/)
-
-## Forecasting scope
-
-The revised *Cheapest Fuel Stop Build Guide*, page 7, makes forecasting
-conditional on the final rubric. The course decision is still open. If
-forecasting is required, the deliverables are the dated forecast workflow and
-chronological evaluation against suitable historical fuel prices. Generated
-station prices support the trip demo. Forecast validation requires historical
-observations.

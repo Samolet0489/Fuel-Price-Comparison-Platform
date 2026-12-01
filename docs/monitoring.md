@@ -63,8 +63,8 @@ no percentile when there are no observations in the window. The worker's
 business outcomes. A retried job contributes one terminal job outcome even if
 multiple workers received planner requests.
 
-For the two-laptop demo, compare **Job outcomes by worker node** with **Actual
-ready worker location over time**. Submit a trip after a worker becomes ready on
-each laptop and check which `worker_node` series increases. If a trip retries,
-its final outcome belongs to the last assigned node. Use the recovery check's
-log to identify the first node and the standby for that job.
+During the [automatic carbon demo](simulation.md#automatic-carbon-demo), compare
+**Job outcomes by worker node** with **Actual ready worker location over time**.
+Match the trip IDs printed by the script to their assigned virtual nodes. If a
+trip retries, its final outcome belongs to the last assigned node. The attempt
+history records which worker ran each attempt.

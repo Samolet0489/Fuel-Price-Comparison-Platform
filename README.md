@@ -4,8 +4,8 @@ This repository implements an **Austrian fuel planner** and a public
 trip API backed by **PostgreSQL**. The controller dispatches trip jobs to the
 planner, which uses **local OSRM in Docker** for real road routing. No routing
 account or API key is required. The map UI submits trips through the public API.
-Production carbon-aware dispatch is future work. The optional local placement
-lab demonstrates worker relocation using simulated regional conditions.
+The assessment lab uses simulated regional carbon readings to select workers
+for new trips and trigger automatic Kubernetes redeployment.
 
 ## Run it on Windows
 
@@ -160,8 +160,8 @@ Production never falls back to replay routes or a public demo routing server.
 | Station lookup | Real local OSM catalogue; 465 eligible Austrian stations, no runtime HTTP lookup |
 | Fuel prices | Generated prices for every station with a regeneration button, plus optional observed prices |
 | Monitoring | Prometheus and Grafana show carbon reading age, actual pod placement, relocation outcomes, queue depth, retries, and trip activity |
-| Placement lab | Automatic simulated carbon feed, worker draining, stale-signal hold, and rollback verified in the local kind lab |
-| Kubernetes | Single-node kind for development. The K3s application overlay completed a public API trip on each of two virtual kind nodes, the accepted assessment setup |
+| Placement lab | Carbon-aware dispatch, stale-signal fallback, worker draining, and rollback verified in the local kind lab |
+| Kubernetes | Single-node kind for development. The assessment uses two virtual worker nodes on one host. The two-node acceptance check recorded a successful API trip on each node |
 | CI/CD | GitHub Actions tests and builds the app, publishes both commit-tagged images to GHCR, deploys their digests to a temporary kind cluster, and verifies a public API trip |
 
 ## Understand and present it
@@ -171,8 +171,7 @@ Production never falls back to replay routes or a public demo routing server.
 - [Component walkthrough](docs/component-guide.md): adapter mapping, formulas, worked example and errors.
 - [Windows deployment guide](docs/deployment.md): preparation, Compose, local Python and troubleshooting.
 - [Kubernetes guide](docs/kubernetes.md): isolated local cluster, startup, storage and recovery checks.
-- [Two-laptop K3s guide](docs/k3s-two-laptops.md): independent workers, shared image versions and a public API check for both nodes.
-- [Regional placement lab](docs/simulation.md): simulated conditions, real worker relocation, Prometheus and Grafana.
+- [Regional placement lab](docs/simulation.md#automatic-carbon-demo): assessment setup, carbon-aware dispatch, worker relocation, Prometheus and Grafana.
 - [Architecture decisions](docs/adr): planner boundaries, local routing, persistent jobs, Kubernetes topologies, and carbon-aware placement.
 - [Authorised price dependency](docs/price-source.md): feed contract and access requirement.
 - [Verification record](docs/verification.md): measured results and untested items.

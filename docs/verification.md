@@ -1,3 +1,22 @@
+# Carbon-aware dispatch and relocation, 1 December 2026
+
+The `fuel-stop-carbon` kind lab ran the [automatic demo](simulation.md#automatic-carbon-demo)
+on two virtual worker nodes. The application code is recorded in commit
+`645bd67`. The script verified these outcomes through the public trip API:
+
+| Check | Result |
+|---|---|
+| Fresh readings | Consecutive trips `60ad4c65-d849-4d52-a241-fa6afd3014d4` and `36c5f92c-d40c-4935-845f-dcfe58035836` both went to the cleaner Germany-labelled node. |
+| Stale readings | Trips `6390fbae-2d35-416f-8014-9c38b3b7baee` and `574c8910-b3e9-4e70-a6f2-88671f7223b4` went to Austria and Germany in round-robin order. |
+| Signal flip and drain | Trip `145d6731-3cf1-47ff-8058-7bc9adc94a5b` started on the cleaner Austria-labelled node and finished before relocation. Reserve trip `5f3007e7-d895-4be5-b638-6a53803d12c8` finished during the drain. |
+| Placement and stale-signal hold | The replacement became ready in Germany with the expected image. Trip `2e2b42f1-48f3-41ed-bbfd-23f13f755e3f` succeeded during the stale-signal hold. |
+| Rollback | An injected readiness failure triggered rollback. The restored worker completed trip `8faed2a4-13f7-4d26-82fe-6a278dfef94b`. |
+
+The PostgreSQL-backed test suite reported 133 passed and one Linux-only
+station extraction test skipped on Windows.
+
+---
+
 # Two-node deployment acceptance, 1 December 2026
 
 The assessment accepts two virtual Kubernetes nodes. The
