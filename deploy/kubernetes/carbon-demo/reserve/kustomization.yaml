@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base/planner-worker
+namePrefix: reserve-
+labels:
+  - pairs:
+      simulation.fuel-stop/slot: reserve
+    includeSelectors: true
+replicas:
+  - name: fuel-stop-worker
+    count: 1
+patches:
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/affinity
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+      - op: add
+        path: /spec/template/spec/nodeSelector/simulation.fuel-stop~1region
+        value: de

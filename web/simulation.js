@@ -28,7 +28,21 @@ async function refresh() {
     const response = await fetch('/api/state', {cache: 'no-store'});
     if (!response.ok) throw new Error('Controller request failed');
     const state = await response.json();
-    if (!initialized && state.scenario) {
+    if (state.carbon_demo) {
+      if (!initialized) {
+        $('scenario').hidden = true;
+        $('presets').style.display = 'none';
+        $('environment-title').textContent = 'Simulated carbon feed';
+        $('environment-help').textContent = 'The controller requires a 20% improvement for 10 seconds and waits 60 seconds between moves.';
+        $('grafana').href = 'http://127.0.0.1:23000/d/fuel-placement';
+        $('trip-link').href = 'http://127.0.0.1:38001/';
+        $('carbon-feed').hidden = false;
+        initialized = true;
+      }
+      const age = state.carbon && Math.max(0, state.observed_at - state.carbon.observed_at);
+      $('carbon-feed').textContent = age == null ? 'Waiting for the automatic carbon feed.' :
+        `Austria ${state.carbon.at}, Germany ${state.carbon.de} gCO₂e/kWh · ${Math.floor(age)}s old · ${state.carbon_fresh ? 'fresh' : 'stale'}`;
+    } else if (!initialized && state.scenario) {
       fillForm(state.scenario);
       initialized = true;
     }

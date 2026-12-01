@@ -14,6 +14,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from prometheus_client import CollectorRegistry, Counter, Gauge, generate_latest, CONTENT_TYPE_LATEST
 
+from .carbon_demo import (CARBON_COOLDOWN_SECONDS, CARBON_IMPROVEMENT, DRAIN_TIMEOUT_SECONDS,
+                          EXPECTED_IMAGE, FAULT_ANNOTATION, MOBILE_PREFIX, CarbonPolicy, CarbonReading)
 from .placement import (COOLDOWN_SECONDS, LAST_CHANGE, MIN_IMPROVEMENT,
                         REGION_LABEL, REGIONS, Scenario, choose)
 
@@ -52,10 +54,25 @@ class Kubernetes:
             "metadata": {"resourceVersion": obj["metadata"]["resourceVersion"]},
             "data": {"scenario.json": scenario.model_dump_json()}})
 
+    def worker_idle(self, pod_ip):
+        host = f"[{pod_ip}]" if ":" in pod_ip else pod_ip
+        try:
+            with httpx.Client(trust_env=False, timeout=1) as client:
+                response = client.get(f"http://{host}:8000/health/idle")
+                return response.raise_for_status().json().get("idle") is True
+        except (httpx.HTTPError, ValueError):
+            return False
+
 
 class Placement:
-    def __init__(self, kube):
+    def __init__(self, kube, demo_jobs=None):
         self.kube = kube
+        self.demo_jobs = demo_jobs
+        self.carbon_reading = None
+        self.carbon_policy = CarbonPolicy()
+        self.drain_started = False
+        self.drain_waited = False
+        self.cancelled_signal = None
         self.lock = threading.Lock()
         self.snapshot = {"healthy": False, "reason": "Starting controller", "pods": [], "nodes": []}
         self.events = []
@@ -72,9 +89,40 @@ class Placement:
         self.healthy = Gauge("fuel_placement_controller_healthy", "Last Kubernetes reconciliation succeeded", registry=self.registry)
         self.changes = Counter("fuel_placement_changes_total", "Requested placement changes", ["region"], registry=self.registry)
         self.last_change = Gauge("fuel_placement_last_change_timestamp_seconds", "Last requested placement change", registry=self.registry)
+        self.carbon_age = Gauge("fuel_sim_carbon_reading_age_seconds", "Age of simulated carbon reading", registry=self.registry)
+        self.carbon_fresh = Gauge("fuel_sim_carbon_reading_fresh", "Carbon reading is fresh", registry=self.registry)
+        self.job_activity = Gauge("fuel_trip_jobs", "Stored trip jobs by status and last assigned node",
+                                  ["status", "node"], registry=self.registry)
+        self.outcomes = Counter("fuel_placement_outcomes_total", "Placement lifecycle events",
+                                ["outcome"], registry=self.registry)
+        for phase in ("drain_started", "drain_waiting", "drain_cancelled", "move_requested", "move_ready",
+                      "rollback_requested", "rollback_ready"):
+            self.outcomes.labels(phase)
+        self.draining = Gauge("fuel_placement_draining", "Mobile worker dispatch is paused", registry=self.registry)
+
+    def record(self, now, target, outcome, reason):
+        self.outcomes.labels(outcome).inc()
+        with self.lock:
+            self.events = ([{"time": now, "target": target, "outcome": outcome, "reason": reason}] + self.events)[:30]
+
+    def resume(self):
+        if self.demo_jobs is not None:
+            self.demo_jobs.resume(MOBILE_PREFIX)
+            self.draining.set(0)
+            self.drain_started = self.drain_waited = False
 
     def reconcile(self):
         scenario = self.kube.scenario()
+        demo = self.demo_jobs is not None
+        with self.lock:
+            reading = self.carbon_reading
+        if demo:
+            scenario = scenario.model_copy(deep=True)
+            scenario.enabled = True
+            scenario.objective = "carbon"
+            if reading:
+                scenario.locations.at.carbon_g_kwh = reading.at
+                scenario.locations.de.carbon_g_kwh = reading.de
         deployment = self.kube.request("GET", ROOT)
         nodes = self.kube.request("GET", "/api/v1/nodes")["items"]
         pods = self.kube.request("GET", f"/api/v1/namespaces/{NAMESPACE}/pods?labelSelector=app%3Dfuel-stop-worker")["items"]
@@ -95,7 +143,10 @@ class Placement:
             if ready:
                 ready_regions.add(region)
         counts = dict.fromkeys(REGIONS, 0)
+        all_ready = dict.fromkeys(REGIONS, 0)
         pod_observations = []
+        mobile_pods = []
+        standby_ready = False
         self.pod_info.clear()
         for pod in pods:
             node = pod.get("spec", {}).get("nodeName", "pending")
@@ -103,17 +154,29 @@ class Placement:
             terminating = bool(pod["metadata"].get("deletionTimestamp"))
             ready = not terminating and any(c["type"] == "Ready" and c["status"] == "True" for c in pod.get("status", {}).get("conditions", []))
             name = pod["metadata"]["name"]
-            pod_observations.append({"pod": name, "node": node, "region": region, "ready": ready, "terminating": terminating})
+            pod_observations.append({"pod": name, "node": node, "region": region, "ready": ready, "terminating": terminating,
+                                     "simulated_failure": pod["metadata"].get("annotations", {}).get(FAULT_ANNOTATION) == "true"})
             self.pod_info.labels(name, node, region).set(ready)
             if ready and region in counts:
-                counts[region] += 1
+                all_ready[region] += 1
+                if not demo or name.startswith(MOBILE_PREFIX):
+                    counts[region] += 1
+                    mobile_pods.append(pod)
+                elif name.startswith("reserve-fuel-stop-worker-") and region in ready_regions:
+                    standby_ready = True
         current = deployment["spec"]["template"]["spec"].get("nodeSelector", {}).get(REGION_LABEL)
         annotations = deployment["metadata"].get("annotations", {})
         last = float(annotations.get(LAST_CHANGE, "0"))
         now = time.time()
         scenario_id = sha256(scenario.model_dump_json().encode()).hexdigest()
+        if demo and reading and reading.fail_replacement:
+            scenario_id += "-fault"
+        if self.cancelled_signal != scenario_id:
+            self.cancelled_signal = None
         failed_region = annotations.get(FAILED_REGION) if annotations.get(FAILED_SCENARIO) == scenario_id else None
-        decision = choose(scenario, current, ready_regions - {failed_region}, last, now)
+        eligible = ready_regions - {failed_region}
+        decision = (self.carbon_policy.decide(reading, scenario, current, eligible, last, now) if demo
+                    else choose(scenario, current, eligible, last, now))
         desired = deployment["spec"].get("replicas", 1)
         status = deployment.get("status", {})
         observed = status.get("observedGeneration", 0) >= deployment["metadata"]["generation"]
@@ -121,6 +184,12 @@ class Placement:
                    and status.get("updatedReplicas", 0) == desired
                    and status.get("replicas", 0) == desired
                    and counts.get(current, 0) == desired)
+        expected_image = annotations.get(EXPECTED_IMAGE)
+        ready_images = {container["imageID"].rsplit("@", 1)[-1]
+                        for pod in mobile_pods for container in pod.get("status", {}).get("containerStatuses", [])
+                        if container.get("name") == "worker" and container.get("imageID")}
+        if demo and expected_image:
+            settled = settled and ready_images == {expected_image}
         previous = annotations.get(PREVIOUS_REGION)
         environments = scenario.locations.model_dump()
         deadline_exceeded = observed and any(
@@ -132,6 +201,7 @@ class Placement:
         reason = decision.reason
         target = None
         changes = {}
+        outcome = "move_requested"
         if failed:
             # The annotation survives a controller restart. Older deployments
             # may still have the original ready pod during a failed rollout.
@@ -141,13 +211,14 @@ class Placement:
                 target = previous
                 changes = {PREVIOUS_REGION: None, FAILED_REGION: current, FAILED_SCENARIO: scenario_id}
                 reason = "Worker rollout failed; restoring the previous healthy placement"
+                outcome = "rollback_requested"
             else:
                 reason = "Worker rollout failed; no previous eligible placement to restore"
         elif failed_region and current != failed_region and not settled:
             reason = "Waiting for the restored worker to become ready"
         elif decision.target and decision.target != current:
             unavailable = current not in ready_regions or not environments.get(current, {}).get("available", False)
-            if settled or unavailable:
+            if settled or (unavailable and not demo):
                 target = decision.target
                 changes = {PREVIOUS_REGION: current if counts.get(current) else None,
                            FAILED_REGION: None, FAILED_SCENARIO: None}
@@ -155,27 +226,68 @@ class Placement:
                 reason = "Waiting for the previous worker rollout to finish"
         elif failed_region and settled:
             reason = "Previous placement is ready; change the scenario to retry the failed region"
+        if demo and target and outcome == "move_requested":
+            if not standby_ready or len(ready_images) != 1 or self.cancelled_signal == scenario_id:
+                target = None
+                reason = ("Drain timed out; waiting for a new carbon scenario" if self.cancelled_signal == scenario_id
+                          else "Waiting for a ready standby and a verified mobile image")
+            else:
+                elapsed, active = self.demo_jobs.drain(MOBILE_PREFIX)
+                self.draining.set(1)
+                if not self.drain_started:
+                    self.record(now, target, "drain_started", "Stopped assigning new jobs to the mobile worker")
+                    self.drain_started = True
+                if elapsed >= DRAIN_TIMEOUT_SECONDS:
+                    self.cancelled_signal = scenario_id
+                    self.record(now, target, "drain_cancelled", "Drain timed out; worker remains at its current node")
+                    self.resume()
+                    target = None
+                    reason = "Drain timed out; holding placement"
+                elif active or not all(pod.get("status", {}).get("podIP") and
+                                       self.kube.worker_idle(pod["status"]["podIP"]) for pod in mobile_pods):
+                    if not self.drain_waited:
+                        self.record(now, target, "drain_waiting", "Waiting for the mobile worker's active job to finish")
+                        self.drain_waited = True
+                    target = None
+                    reason = "Draining mobile worker; waiting for active work"
+                else:
+                    changes[EXPECTED_IMAGE] = next(iter(ready_images))
         if target:
-            self.kube.request("PATCH", ROOT, {
+            patch = {
                 "metadata": {"resourceVersion": deployment["metadata"]["resourceVersion"],
                              "annotations": {LAST_CHANGE: str(now), MOVE_PENDING: target, **changes}},
-                "spec": {"template": {"spec": {"nodeSelector": {REGION_LABEL: target}}}}})
+                "spec": {"template": {"spec": {"nodeSelector": {REGION_LABEL: target}}}}}
+            if demo:
+                fault = "true" if outcome == "move_requested" and reading and reading.fail_replacement else None
+                patch["spec"]["template"]["metadata"] = {"annotations": {FAULT_ANNOTATION: fault}}
+            self.kube.request("PATCH", ROOT, patch)
             current, last = target, now
             settled = False
             self.changes.labels(current).inc()
-            with self.lock:
-                self.events = ([{"time": now, "target": current, "reason": reason}] + self.events)[:30]
+            self.record(now, current, outcome, reason)
         elif settled and pending:
             self.kube.request("PATCH", ROOT, {"metadata": {
                 "resourceVersion": deployment["metadata"]["resourceVersion"],
-                "annotations": {MOVE_PENDING: None, PREVIOUS_REGION: None},
+                "annotations": {MOVE_PENDING: None, PREVIOUS_REGION: None, EXPECTED_IMAGE: None},
             }})
+            self.resume()
+            self.record(now, current, "rollback_ready" if annotations.get(FAILED_REGION) else "move_ready",
+                        "Worker ready on requested node; assignments resumed")
+        elif demo and not pending and (not self.drain_started or not standby_ready or not ready_images or decision.target == current
+                                       or decision.target is None):
+            self.resume()
+        if demo:
+            self.carbon_age.set(max(0, now - reading.observed_at) if reading else float("nan"))
+            self.carbon_fresh.set(bool(reading and reading.fresh(now)))
+            self.job_activity.clear()
+            for row in self.demo_jobs.activity():
+                self.job_activity.labels(row["status"], row["node"]).set(row["jobs"])
         for region, environment in environments.items():
             self.carbon.labels(region).set(environment["carbon_g_kwh"])
             self.price.labels(region).set(environment["price_eur_kwh"])
             self.available.labels(region).set(environment["available"])
             self.target.labels(region).set(current == region)
-            self.running.labels(region).set(counts[region])
+            self.running.labels(region).set(all_ready[region])
         self.enabled.set(scenario.enabled)
         for objective in ("carbon", "price"):
             self.objective.labels(objective).set(scenario.objective == objective)
@@ -186,8 +298,10 @@ class Placement:
                              "target_ready": settled,
                              "reason": reason, "wait_seconds": decision.wait_seconds,
                              "last_change": last, "nodes": observations, "pods": pod_observations,
-                             "observed_at": now, "cooldown_seconds": COOLDOWN_SECONDS,
-                             "minimum_improvement_percent": MIN_IMPROVEMENT * 100}
+                             "observed_at": now, "carbon_demo": demo, "carbon": reading.model_dump() if reading else None,
+                             "carbon_fresh": bool(reading and reading.fresh(now)),
+                             "cooldown_seconds": CARBON_COOLDOWN_SECONDS if demo else COOLDOWN_SECONDS,
+                             "minimum_improvement_percent": (CARBON_IMPROVEMENT if demo else MIN_IMPROVEMENT) * 100}
 
     def run(self, stop):
         while not stop.is_set():
@@ -204,7 +318,12 @@ class Placement:
 @asynccontextmanager
 async def lifespan(app):
     kube = Kubernetes()
-    app.state.placement = Placement(kube)
+    demo_jobs = None
+    if os.getenv("CARBON_DEMO") == "true":
+        from .jobs import JobStore
+
+        demo_jobs = JobStore()
+    app.state.placement = Placement(kube, demo_jobs)
     stop = threading.Event()
     thread = threading.Thread(target=app.state.placement.run, args=(stop,), daemon=True)
     thread.start()
@@ -241,11 +360,28 @@ def update(scenario: Scenario, request: Request):
     origin = request.headers.get("origin")
     if origin and origin != f"{request.url.scheme}://{request.url.netloc}":
         raise HTTPException(403, "Cross-origin scenario changes are not allowed")
+    if app.state.placement.demo_jobs is not None:
+        raise HTTPException(409, "This lab uses timestamped automatic carbon readings")
     try:
         app.state.placement.kube.save(scenario)
     except httpx.HTTPError:
         raise HTTPException(503, "Could not save scenario; retry after checking controller health") from None
     return {"saved": True, "scenario": scenario.model_dump()}
+
+
+@app.put("/api/carbon")
+def publish_carbon(reading: CarbonReading, request: Request):
+    placement = app.state.placement
+    if placement.demo_jobs is None:
+        raise HTTPException(404, "Carbon demo mode is disabled")
+    if request.headers.get("origin") or not reading.fresh(time.time()):
+        raise HTTPException(422, "Use the local simulator and a fresh observation timestamp")
+    with placement.lock:
+        previous = placement.carbon_reading
+        if previous and reading.observed_at <= previous.observed_at:
+            raise HTTPException(409, "Carbon readings must advance in time")
+        placement.carbon_reading = reading
+    return {"published": True}
 
 
 @app.get("/health/live")

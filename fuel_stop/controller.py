@@ -73,33 +73,48 @@ def next_worker_order(workers: dict[str, str], last_worker: str | None) -> dict[
     return {identity: workers[identity] for identity in identities}
 
 
+async def complete_job(client, store, worker_url, job):
+    outcome = await dispatch(client, worker_url, job["trip"], job["attempt_seconds"])
+    try:
+        status = store.finish(job["id"], job["attempt_id"], outcome)
+    except psycopg.Error as exc:
+        logger.error("Trip database operation failed (%s)", type(exc).__name__)
+        return
+    if status:
+        logger.info("Trip %s attempt %s on worker %s: %s (%s)",
+                    job["id"], job["attempt_id"], job["worker_id"], status, outcome.status)
+    else:
+        logger.warning("Discarded expired attempt %s for trip %s", job["attempt_id"], job["id"])
+
+
 async def run():
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     store = JobStore()
     last_worker = None
+    parallel = os.getenv("WORKER_PARALLEL") == "true"
+    active = {}
     async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=5), trust_env=False) as client:
         while True:
             try:
                 if not store.has_queued_jobs():
                     await asyncio.sleep(1)
                     continue
+                active = {worker: task for worker, task in active.items() if not task.done()}
                 observations = await asyncio.gather(*(probe(client, url) for url in await worker_urls()))
                 workers = {worker_id: (node, url) for worker_id, node, url in filter(None, observations)}
-                worker_nodes = {worker_id: node for worker_id, (node, _) in workers.items()}
+                worker_nodes = {worker_id: node for worker_id, (node, _) in workers.items() if worker_id not in active}
                 job = store.claim(next_worker_order(worker_nodes, last_worker))
                 if job is None:
                     await asyncio.sleep(1)
                     continue
                 last_worker = job["worker_id"]
                 _, worker_url = workers[last_worker]
-                outcome = await dispatch(client, worker_url, job["trip"], job["attempt_seconds"])
-                status = store.finish(job["id"], job["attempt_id"], outcome)
-                if status:
-                    logger.info("Trip %s attempt %s on worker %s: %s (%s)",
-                                job["id"], job["attempt_id"], job["worker_id"], status, outcome.status)
+                attempt = complete_job(client, store, worker_url, job)
+                if parallel:
+                    active[last_worker] = asyncio.create_task(attempt)
                 else:
-                    logger.warning("Discarded expired attempt %s for trip %s", job["attempt_id"], job["id"])
+                    await attempt
             except psycopg.Error as exc:
                 logger.error("Trip database operation failed (%s)", type(exc).__name__)
                 await asyncio.sleep(2)

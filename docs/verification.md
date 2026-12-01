@@ -1,3 +1,31 @@
+# Automatic carbon demo, 28 November 2026
+
+The isolated `fuel-stop-carbon` kind cluster rolled out the mobile and reserve
+workers on two virtual nodes. One invocation of
+`uv run --frozen python -u -m scripts.run_carbon_demo` published the readings,
+submitted live trips, paused the feed, and exercised rollback.
+
+- During the first drain, mobile job `b947c587-7463-489e-8376-44ca3b02ee1f`
+  finished before relocation and reserve job
+  `b5b84bdf-8f78-46f1-ae32-dbab99eeb0e5` finished while the drain was active.
+  The mobile replacement became ready in the Germany-labelled region with
+  the expected image digest.
+- The feed stayed paused through the cooldown. Placement held and public API
+  job `b35e1c68-3609-4902-9806-a291b2100273` succeeded with stale readings.
+- The next simulated move produced a real Kubernetes readiness probe HTTP
+  503. The controller rolled back to the Germany-labelled region. Restored
+  pod `fuel-stop-worker-79884b7cf-jnjcb` completed public API job
+  `8715a6ed-eb91-43ed-a780-b3ed9739c68c`.
+- The provisioned Grafana dashboard loaded and its Prometheus data source
+  returned live readings, reading age, pod identity, relocation events, and
+  job activity. The PostgreSQL-backed test suite passed 123 tests with one
+  Linux-only extraction test skipped on Windows.
+
+This verifies the local lab on virtual nodes. See the
+[automatic demo guide](simulation.md#automatic-carbon-demo).
+
+---
+
 # Latest verification: regional placement lab, 21 November 2026
 
 - Created the separate `fuel-stop-sim` kind cluster: one infrastructure node and

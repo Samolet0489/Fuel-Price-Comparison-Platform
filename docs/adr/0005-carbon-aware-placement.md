@@ -1,8 +1,8 @@
 # ADR 0005: Reconcile worker placement from simulated carbon conditions
 
 - Date: 28 November 2026
-- Status: Placement and rollback implemented in the local lab. Automatic signal
-  generation and graceful relocation of independent workers are proposed.
+- Status: Automatic signal, draining, and rollback implemented in the isolated
+  local carbon demo. Physical-node relocation awaits verification.
 
 ## Context
 
@@ -39,16 +39,17 @@ Simulated intensity makes the demonstration repeatable. It represents a
 regional input in grams of CO₂ equivalent per kilowatt-hour. Measuring actual
 emissions would also require energy use and appropriate carbon data.
 
-## Proposed checkpoint behavior
+## Automatic checkpoint demo
 
-Add a simulator that publishes timestamped readings automatically. Require a
-20% improvement sustained for 10 seconds and a 60-second cooldown. When readings
-are stale, hold placement and keep dispatching round-robin among healthy
-workers. Before moving one independently addressable worker, stop assigning
-it new jobs, let its in-flight attempt finish, and keep the other worker
-available. Cancel on drain timeout. Resume assignments after verifying the
-replacement's node, readiness, and image. Restore the previous placement on a
-failed rollout. Add Grafana panels for reading age and relocation outcomes.
+The simulator publishes timestamped readings automatically. The checkpoint
+overlay requires a 20% improvement sustained for 10 seconds and a 60-second
+cooldown. When readings are stale, placement holds and the job controller
+continues using healthy workers. PostgreSQL coordinates the drain with job
+claiming for the mobile Deployment, including replacement pods. A separate
+reserve Deployment continues serving jobs while active work finishes.
+The controller cancels the move on drain timeout. It resumes assignments
+after checking the replacement's node, readiness, and image digest.
+Grafana exposes reading age, job activity, and the relocation lifecycle.
 
 ## Verification
 
@@ -56,6 +57,8 @@ The [local placement lab](../simulation.md) verified that a change to the
 simulated conditions caused a real pod rollout between virtual nodes.
 The [recovery check](../../scripts/check_recovery.py) demonstrated rollback
 after a readiness failure and successful retry on another worker after an
-interruption. The two-laptop overlay has separate worker Services
-([ADR 0004](0004-kubernetes-topologies.md)). It still needs the automatic
-signal, drain workflow, and physical-node relocation demo.
+interruption. The [automatic demo script](../../scripts/run_carbon_demo.py)
+exercises a drained move, stale-reading hold, and recovery from an injected
+readiness fault. The two-laptop overlay has separate worker Services
+([ADR 0004](0004-kubernetes-topologies.md)). The automatic demo currently
+runs on virtual kind nodes.

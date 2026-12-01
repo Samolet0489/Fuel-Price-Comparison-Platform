@@ -106,6 +106,32 @@ def test_successive_jobs_can_use_both_ready_workers(store):
         last_worker = worker
 
 
+def test_drain_excludes_replacement_and_standby_can_take_work(store):
+    trip = Trip.model_validate(TRIP)
+    prefix = "fuel-stop-worker-"
+    mobile = "fuel-stop-worker-old"
+    replacement = "fuel-stop-worker-new"
+    standby = "reserve-fuel-stop-worker-standby"
+    plan = Plan(status="direct", mode="live", message="Route found")
+
+    first = store.submit(trip)
+    claimed = store.claim({mobile: "at", standby: "de"})
+    assert claimed["id"] == first.id and claimed["worker_id"] == mobile
+    assert store.drain(prefix)[1] == 1
+
+    second = store.submit(trip)
+    next_job = store.claim({replacement: "de", standby: "de"})
+    assert next_job["id"] == second.id and next_job["worker_id"] == standby
+    assert store.finish(first.id, claimed["attempt_id"], plan) == "SUCCEEDED"
+    assert store.drain(prefix)[1] == 0
+
+    third = store.submit(trip)
+    assert store.claim({replacement: "de"}) is None
+    store.resume(prefix)
+    resumed = store.claim({replacement: "de"})
+    assert resumed["id"] == third.id and resumed["worker_id"] == replacement
+
+
 def test_overall_deadline_applies_without_a_worker(store):
     receipt = store.submit(Trip.model_validate(TRIP))
     with store.connect() as db:
