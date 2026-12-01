@@ -24,17 +24,21 @@ Open the [placement timeline](http://127.0.0.1:28010/) and
 command if you want to watch the run. It prints job IDs and a PASS line for
 each phase. Keep other trip traffic idle during the scripted run.
 
-1. The simulator publishes timestamped readings every two seconds. The
-   controller requires at least 20% improvement sustained over 10 seconds
-   of readings and imposes a 60-second cooldown between moves.
-2. PostgreSQL pauses assignments to the mobile worker while its active trip
+1. The dispatcher prefers the lower-intensity node when eligible workers are
+   available in both regions. The script checks consecutive trips to the
+   cleaner node, round-robin after the feed goes stale, and a trip to the
+   other node after the signal flips.
+2. The simulator publishes timestamped readings every two seconds during the
+   move. The placement controller requires at least 20% improvement sustained
+   over 10 seconds of readings and imposes a 60-second cooldown between moves.
+3. PostgreSQL pauses assignments to the mobile worker while its active trip
    finishes, and the reserve serves other jobs. The mobile worker has a
-   12-second test delay to make this visible. A drain times out after 20 seconds.
-3. Kubernetes rolls out the mobile worker. The controller verifies the
+   test delay to make this visible. A drain times out after 20 seconds.
+4. Kubernetes rolls out the mobile worker. The controller verifies the
    replacement's node, readiness, and image digest before resuming assignments.
-4. The simulator pauses updates until the readings age beyond 12 seconds and
+5. The simulator pauses updates until the readings age beyond 12 seconds and
    the cooldown elapses. Placement holds while healthy workers keep serving jobs.
-5. Fresh readings trigger a second move with a readiness fault injected into
+6. Fresh readings trigger a second move with a readiness fault injected into
    the replacement. The controller rolls back, then the script verifies that
    the restored worker completes a new public API trip.
 

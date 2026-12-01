@@ -12,7 +12,7 @@ psycopg = pytest.importorskip("psycopg", exc_type=ImportError)
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from fuel_stop.controller import complete_job, dispatch, next_worker_order, probe
+from fuel_stop.controller import carbon_by_node, complete_job, dispatch, next_worker_order, probe
 from fuel_stop.jobs import JobError, JobStore
 from fuel_stop.models import Plan, Trip
 from fuel_stop.public_api import app
@@ -145,6 +145,41 @@ def test_retry_reuses_pinned_inputs_when_catalogue_and_prices_change(store):
     assert requested[1]["price_revision"] == 0
 
 
+def test_fresh_carbon_orders_workers_and_round_robin_breaks_ties():
+    workers = {"first": "a", "second": "b", "third": "a"}
+    assert list(next_worker_order(workers, "third", {"a": 400, "b": 100})) == ["second", "first", "third"]
+    assert list(next_worker_order(workers, "first", {"a": 90, "b": 100})) == ["third", "first", "second"]
+    assert list(next_worker_order(workers, "first", {"a": 100, "b": 100})) == ["second", "third", "first"]
+    assert list(next_worker_order(workers, "first", {"a": 100})) == ["second", "third", "first"]
+
+
+@pytest.mark.parametrize(("observed_at", "healthy", "status", "expected"), [
+    (95, True, 200, {"a": 100, "b": 400}),
+    (87, True, 200, {}),
+    (101, True, 200, {}),
+    (95, False, 200, {}),
+    (95, True, 503, {}),
+    (None, True, 200, {}),
+])
+def test_carbon_feed_keeps_only_usable_readings(monkeypatch, observed_at, healthy, status, expected):
+    monkeypatch.setattr("fuel_stop.controller.time", lambda: 100)
+
+    def handler(request):
+        assert request.url.path == "/api/state"
+        return httpx.Response(status, json={
+            "healthy": healthy,
+            "carbon": {"observed_at": observed_at, "at": 100, "de": 400},
+            "nodes": [{"node": "a", "region": "at"}, {"node": "b", "region": "de"},
+                      {"node": "unknown", "region": "other"}],
+        })
+
+    async def verify():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            assert await carbon_by_node(client, "http://simulator/api/state") == expected
+
+    asyncio.run(verify())
+
+
 def test_successive_jobs_can_use_both_ready_workers(store):
     workers = {"worker-a": "node-a", "worker-b": "node-b"}
     plan = Plan(status="direct", mode="live", message="Route found")
@@ -172,7 +207,8 @@ def test_drain_excludes_replacement_and_standby_can_take_work(store):
     assert store.drain(prefix)[1] == 1
 
     second = store.submit(trip)
-    next_job = store.claim({replacement: "de", standby: "de"})
+    preferred = next_worker_order({replacement: "at", standby: "de"}, standby, {"at": 100, "de": 400})
+    next_job = store.claim(preferred)
     assert next_job["id"] == second.id and next_job["worker_id"] == standby
     assert store.finish(first.id, claimed["attempt_id"], plan) == "SUCCEEDED"
     assert store.drain(prefix)[1] == 0

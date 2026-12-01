@@ -3,10 +3,12 @@ import asyncio
 import logging
 import os
 import socket
+from time import time
 
 import httpx
 import psycopg
 
+from .carbon_demo import CarbonReading
 from .jobs import JobError, JobStore
 from .models import Plan, PlanningInputs
 
@@ -99,11 +101,34 @@ async def probe(client: httpx.AsyncClient, url: str) -> tuple[str, str, str] | N
     return None
 
 
-def next_worker_order(workers: dict[str, str], last_worker: str | None) -> dict[str, str]:
+async def carbon_by_node(client: httpx.AsyncClient, state_url: str) -> dict[str, float]:
+    try:
+        response = await asyncio.wait_for(client.get(state_url), timeout=1)
+        state = response.raise_for_status().json()
+        if not isinstance(state, dict) or state.get("healthy") is not True:
+            return {}
+        reading = CarbonReading.model_validate(state.get("carbon"))
+    except (TimeoutError, httpx.HTTPError, ValueError):
+        return {}
+    if not reading.fresh(time()) or not isinstance(state.get("nodes"), list):
+        return {}
+    regions = {"at": reading.at, "de": reading.de}
+    return {
+        node["node"]: regions[node["region"]]
+        for node in state["nodes"]
+        if isinstance(node, dict) and isinstance(node.get("node"), str)
+        and isinstance(node.get("region"), str) and node["region"] in regions
+    }
+
+
+def next_worker_order(workers: dict[str, str], last_worker: str | None,
+                      carbon: dict[str, float] | None = None) -> dict[str, str]:
     identities = list(workers)
     if last_worker in workers:
         next_index = identities.index(last_worker) + 1
         identities = identities[next_index:] + identities[:next_index]
+    if carbon and all(node in carbon for node in workers.values()):
+        identities.sort(key=lambda identity: carbon[workers[identity]])
     return {identity: workers[identity] for identity in identities}
 
 
@@ -132,6 +157,7 @@ async def run():
     store = JobStore()
     last_worker = None
     parallel = os.getenv("WORKER_PARALLEL") == "true"
+    carbon_state_url = os.getenv("WORKER_CARBON_STATE_URL")
     active = {}
     async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=5), trust_env=False) as client:
         while True:
@@ -143,7 +169,10 @@ async def run():
                 observations = await asyncio.gather(*(probe(client, url) for url in await worker_urls()))
                 workers = {worker_id: (node, url) for worker_id, node, url in filter(None, observations)}
                 worker_nodes = {worker_id: node for worker_id, (node, _) in workers.items() if worker_id not in active}
-                job = store.claim(next_worker_order(worker_nodes, last_worker))
+                carbon = None
+                if carbon_state_url and len(set(worker_nodes.values())) > 1:
+                    carbon = await carbon_by_node(client, carbon_state_url)
+                job = store.claim(next_worker_order(worker_nodes, last_worker, carbon))
                 if job is None:
                     await asyncio.sleep(1)
                     continue

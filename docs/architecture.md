@@ -39,6 +39,9 @@ attempt history. Workers access the required trip inputs through the controller'
 requests and their local files.
 
 In the automatic placement lab, the simulator publishes timestamped readings.
+The trip job controller reads the simulator state and prefers eligible workers
+on the node with lower carbon intensity. Equal or unusable readings use
+round-robin.
 When the 20% improvement lasts 10 seconds and the 60-second cooldown permits a
 move, the placement controller pauses new assignments to the mobile worker
 through PostgreSQL, waits for active work, and patches the Deployment through

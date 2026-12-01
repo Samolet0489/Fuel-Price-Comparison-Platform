@@ -20,7 +20,9 @@ def event(state, outcome, since):
 def publish(controller, cleaner, fail=False):
     values = {"at": 400, "de": 400}
     values[cleaner] = 100
-    controller.put("/api/carbon", json={"observed_at": time(), **values, "fail_replacement": fail}).raise_for_status()
+    observed_at = time()
+    controller.put("/api/carbon", json={"observed_at": observed_at, **values, "fail_replacement": fail}).raise_for_status()
+    return observed_at
 
 
 def state_of(controller):
@@ -45,6 +47,11 @@ class Trips:
         self.pending = set()
         self.done = []
 
+    def submit(self):
+        receipt = self.api.post("/trip-plans", json=self.trip).raise_for_status().json()
+        self.pending.add(receipt["id"])
+        return receipt["id"]
+
     def tick(self, submit):
         for job_id in list(self.pending):
             job = self.api.get(f"/trip-plans/{job_id}").raise_for_status().json()
@@ -56,8 +63,7 @@ class Trips:
                 self.done.append(job)
                 self.pending.remove(job_id)
         if submit and len(self.pending) < 3:
-            receipt = self.api.post("/trip-plans", json=self.trip).raise_for_status().json()
-            self.pending.add(receipt["id"])
+            self.submit()
 
 
 class SignalPhase:
@@ -69,17 +75,14 @@ class SignalPhase:
         self.next_reading = 0
         self.since = time()
         self.fault_observed = False
-        self.load_started = False
 
     def tick(self, state):
         if monotonic() >= self.next_reading:
             publish(self.controller, self.cleaner, self.fail)
             self.next_reading = monotonic() + 2
         if self.trips is not None:
-            cooldown = CARBON_COOLDOWN_SECONDS - (time() - state.get("last_change", 0))
-            waiting = state["reason"].startswith(("Waiting for sustained", "Waiting for the 60-second"))
-            self.load_started |= waiting and max(state["wait_seconds"], cooldown) <= 7
-            self.trips.tick(submit=self.load_started and not event(state, "move_requested", self.since))
+            draining = event(state, "drain_waiting", self.since)
+            self.trips.tick(submit=bool(draining) and not event(state, "move_requested", self.since))
         self.fault_observed |= any(p["region"] == self.cleaner and not p["ready"] and p["simulated_failure"]
                                    for p in state["pods"])
 
@@ -88,12 +91,62 @@ def timestamp(job, field):
     return datetime.fromisoformat(job[field]).timestamp()
 
 
+def publish_for_dispatch(controller, region):
+    observed_at = publish(controller, region)
+    wait_for(controller, lambda state: state["carbon_fresh"]
+             and state["carbon"]["observed_at"] == observed_at, 8)
+
+
+def check_dispatch(controller, api, initial):
+    regions = {item["node"]: item["region"] for item in initial["nodes"]}
+
+    def check_sequential(expected):
+        trips = Trips(api)
+        wait_for(controller, lambda _: len(trips.done) == len(expected), 55,
+                 lambda _: trips.tick(submit=not trips.pending and len(trips.done) < len(expected)))
+        assignments = [regions[job["worker_node"]] for job in trips.done]
+        if assignments != expected:
+            raise RuntimeError(f"Expected dispatch to {expected}, got {assignments}")
+        return ", ".join(job["id"] for job in trips.done)
+
+    publish_for_dispatch(controller, "de")
+    cleaner_jobs = check_sequential(["de", "de"])
+    print(f"PASS: two consecutive trips preferred the cleaner Germany node: {cleaner_jobs}.")
+
+    wait_for(controller, lambda state: not state["carbon_fresh"], 20)
+    fallback_jobs = check_sequential(["at", "de"])
+    print(f"PASS: stale readings restored round-robin across Austria and Germany: {fallback_jobs}.")
+
+    publish_for_dispatch(controller, "at")
+    trips = Trips(api)
+    job_id = trips.submit()
+
+    def on_mobile(_):
+        job = api.get(f"/trip-plans/{job_id}").raise_for_status().json()
+        if job["status"] in {"FAILED", "SUCCEEDED"}:
+            raise RuntimeError(f"Expected active mobile trip {job_id}, got {job['status']}")
+        if job["status"] == "RUNNING":
+            if not job["worker_id"].startswith(MOBILE_PREFIX) or regions.get(job["worker_node"]) != "at":
+                raise RuntimeError(f"Trip {job_id} did not prefer the cleaner Austria node")
+            return True
+        return False
+
+    wait_for(controller, on_mobile, 10)
+    print(f"PASS: after the signal flipped, trip {job_id} started on the cleaner Austria node.")
+    return trips
+
+
 def run(controller, api):
     initial = wait_for(controller, lambda state: state.get("target_ready") and
                        any(p["ready"] and p["pod"].startswith(RESERVE_PREFIX) for p in state["pods"]), 30)
-    origin = initial["target"]
-    destination = "de" if origin == "at" else "at"
-    trips = Trips(api)
+    origin, destination = "at", "de"
+    if initial["target"] != origin:
+        reset = SignalPhase(controller, origin)
+        print("Restoring split worker placement for the dispatch checks.")
+        initial = wait_for(controller, lambda state: state["target"] == origin
+                           and event(state, "move_ready", reset.since), 125, reset.tick)
+    wait_for(controller, lambda state: time() - state["last_change"] >= CARBON_COOLDOWN_SECONDS, 65)
+    trips = check_dispatch(controller, api, initial)
     move = SignalPhase(controller, destination, trips=trips)
     print(f"Publishing cleaner readings for {destination}; submitting live trips during the drain.")
     moved = wait_for(controller, lambda state: event(state, "move_ready", move.since), 125, move.tick)

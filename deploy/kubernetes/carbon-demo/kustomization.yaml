@@ -17,7 +17,7 @@ patches:
         path: /spec/template/spec/containers/0/env/-
         value:
           name: CARBON_DEMO_PLAN_DELAY
-          value: '12'
+          value: '18'
       - op: add
         path: /spec/template/spec/containers/0/env/-
         value:
@@ -43,3 +43,5 @@ patches:
         value:
           - name: WORKER_PARALLEL
             value: 'true'
+          - name: WORKER_CARBON_STATE_URL
+            value: http://fuel-stop-simulation:8010/api/state
