@@ -33,7 +33,7 @@ def check_fuel_constraints(trip, result):
         raise RuntimeError("Route detour exceeds the trip limit")
 
 
-def check_trip_job(client: httpx.Client, filename: str, expected: str, *, updates=None, require_complete=False):
+def check_trip_job(client: httpx.Client, filename: str | Path, expected: str, *, updates=None, require_complete=False):
     trip = json.loads((EXAMPLES / filename).read_text(encoding="utf-8"))
     trip.update(updates or {})
     start = monotonic()
@@ -80,13 +80,17 @@ def check_trip(client: httpx.Client, filename: str, expected: str, *, updates=No
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api-url", default="http://127.0.0.1:8001")
+    parser.add_argument("--trip-file", type=Path, help="use this JSON trip with --direct-only")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--direct-only", action="store_true", help="verify one live trip for deployment acceptance")
     mode.add_argument("--expect-unpriced", action="store_true", help="check the fallback in observed price mode")
     mode.add_argument("--check-ranking", action="store_true", help="require complete rankings for single- and multi-stop trips")
     args = parser.parse_args()
+    if args.trip_file and not args.direct_only:
+        parser.error("--trip-file requires --direct-only")
     with httpx.Client(base_url=args.api_url, timeout=5) as client:
-        direct = check_trip_job(client, "direct-trip.json", "direct")
+        filename = args.trip_file.resolve() if args.trip_file else "direct-trip.json"
+        direct = check_trip_job(client, filename, "direct")
         if args.direct_only:
             route = direct["result"]["route"]
             geometry = route["geometry"]
