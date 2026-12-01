@@ -1,16 +1,16 @@
 # ADR 0004: Use kind locally and independent workers for the two-laptop K3s lab
 
 - Date: 28 November 2026
-- Status: Local topology implemented. Two-laptop manifests exercised on virtual
-  nodes. Physical K3s deployment awaits verification.
+- Status: Two-node acceptance passed with the K3s application overlay on
+  virtual kind nodes.
 - Supersedes: The two-replica, shared Deployment choice in [ADR 0001](0001-first-worker.md)
   for the two-laptop target.
 
 ## Context
 
-Development needs a reproducible cluster on one machine. The course
-demonstration requires proof that each physical laptop completed a trip and
-a topology where the controller can address each planned worker independently.
+Development needs a reproducible cluster on one machine. The course assessment
+accepts two virtual nodes and requires evidence that a worker on each node
+completed a trip. The controller needs an address for each independent worker.
 
 ## Decision
 
@@ -46,10 +46,11 @@ those services would require additional infrastructure and storage.
 
 ## Verification
 
-The K3s overlay passed server-side validation in a temporary two-node kind
-cluster. Both worker pods used the same image digest on different virtual
-nodes. Public API jobs `37f993ef-b36b-4b27-a3f5-37bf49fec9f2` and
-`54c60f60-2c4e-46b5-bac4-370b5bae62cb` both reached `SUCCEEDED`, one per
-worker. The physical acceptance check still requires two joined K3s VMs,
-one per laptop, and a completed job associated with each node. See the
-[two-laptop runbook](../k3s-two-laptops.md).
+The K3s overlay passed server-side validation in a two-node kind cluster.
+Both worker pods used the same image digest and each completed a live
+Vienna-to-Graz trip through the public API. The verification record gives the
+job IDs, pods, and nodes. The physical deployment runbook describes how to
+reproduce the topology on two machines.
+
+[Two-node verification](../verification.md#two-node-deployment-acceptance-1-december-2026) ·
+[Physical K3s runbook](../k3s-two-laptops.md)

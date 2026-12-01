@@ -53,13 +53,13 @@ metrics.
 [Editable PlantUML source](uml/components.puml) ·
 [Carbon placement decision](adr/0005-carbon-aware-placement.md)
 
-The automatic placement lab has been verified on virtual nodes in kind. The
-separate K3s deployment gives each worker its own Deployment and Service.
-PostgreSQL and OSRM depend on laptop A. A two-laptop run still needs evidence
-from both physical machines.
+The automatic placement lab runs on virtual kind nodes. The separate K3s
+application overlay also passed the accepted two-node assessment in kind.
+It gives each worker its own Deployment and Service. Both workers completed a
+trip. PostgreSQL and OSRM run on node A, so both workers depend on it.
 
 [Kubernetes topology decision](adr/0004-kubernetes-topologies.md) ·
-[Two-laptop acceptance check](k3s-two-laptops.md#3-deploy-and-capture-evidence)
+[Two-node verification](verification.md#two-node-deployment-acceptance-1-december-2026)
 
 ## Update the diagrams
 
