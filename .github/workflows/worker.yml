@@ -27,6 +27,12 @@ jobs:
       - run: uv sync --frozen --group data --group jobs
       - run: uv run --frozen --group data --group jobs pytest -q
       - run: docker compose config --quiet
+      - name: Render Kubernetes overlays
+        run: |
+          for overlay in local simulation recovery k3s carbon-demo; do
+            echo "Rendering $overlay"
+            kubectl kustomize "deploy/kubernetes/$overlay" > /dev/null || exit 1
+          done
       - name: Verify Docker dependency export
         run: |
           uv export --frozen --no-dev --no-hashes --no-emit-project --format requirements-txt --output-file /tmp/requirements.lock
