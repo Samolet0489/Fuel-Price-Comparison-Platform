@@ -79,6 +79,11 @@ def test_retry_selects_another_ready_worker_and_ignores_late_reply(store):
     assert dispatched == ["worker-a", "worker-b"]
     assert job.status == "SUCCEEDED" and job.result.status == "direct"
     assert (job.attempts, job.worker_id, job.worker_node) == (2, "worker-b", "node-worker-b")
+    assert [(attempt.number, attempt.worker_id, attempt.status) for attempt in job.attempt_history] == [
+        (1, "worker-a", "FAILED"), (2, "worker-b", "SUCCEEDED"),
+    ]
+    assert job.attempt_history[0].error.status == "routing_unavailable"
+    assert all(attempt.finished_at >= attempt.started_at for attempt in job.attempt_history)
 
 
 def test_expired_attempt_is_requeued_and_attempt_count_is_bounded(store):
@@ -88,9 +93,12 @@ def test_expired_attempt_is_requeued_and_attempt_count_is_bounded(store):
     with store.connect() as db:
         db.execute("UPDATE trip_jobs SET attempt_deadline = now() WHERE id = %s", (receipt.id,))
     assert store.get(receipt.id).status == "QUEUED"
+    expired, = store.get(receipt.id).attempt_history
+    assert expired.status == "EXPIRED" and expired.error.status == "attempt_expired"
     second = store.claim(workers)
     assert second["worker_id"] == "second" and second["attempt_id"] != first["attempt_id"]
     assert store.finish(receipt.id, second["attempt_id"], JobError(status="worker_unavailable")) == "FAILED"
+    assert [attempt.status for attempt in store.get(receipt.id).attempt_history] == ["EXPIRED", "FAILED"]
     assert store.claim({"third": "c"}) is None
 
 

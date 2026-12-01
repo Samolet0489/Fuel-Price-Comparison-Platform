@@ -7,6 +7,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 import psycopg
+from pydantic import Field
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -35,6 +36,18 @@ class JobReceipt(Model):
     status: Literal["QUEUED"] = "QUEUED"
 
 
+class JobAttempt(Model):
+    attempt_id: UUID
+    number: int
+    worker_id: str
+    worker_node: str
+    started_at: datetime
+    deadline_at: datetime
+    finished_at: datetime | None
+    status: Literal["RUNNING", "SUCCEEDED", "FAILED", "EXPIRED"]
+    error: JobError | None
+
+
 class JobView(Model):
     id: UUID
     status: JobStatus
@@ -44,6 +57,7 @@ class JobView(Model):
     deadline_at: datetime
     attempts: int
     attempt_id: UUID | None
+    attempt_history: list[JobAttempt] = Field(default_factory=list)
     worker_id: str | None
     worker_node: str | None
     catalogue_version: str | None = None
@@ -122,6 +136,22 @@ class JobStore:
                 CREATE INDEX IF NOT EXISTS trip_jobs_active_deadline ON trip_jobs (deadline_at)
                 WHERE status IN ('QUEUED', 'RUNNING')
                 """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS trip_job_attempts (
+                    attempt_id uuid PRIMARY KEY,
+                    job_id uuid NOT NULL REFERENCES trip_jobs(id) ON DELETE CASCADE,
+                    number integer NOT NULL,
+                    worker_id text NOT NULL,
+                    worker_node text NOT NULL,
+                    started_at timestamptz NOT NULL,
+                    deadline_at timestamptz NOT NULL,
+                    finished_at timestamptz,
+                    status text NOT NULL DEFAULT 'RUNNING'
+                        CHECK (status IN ('RUNNING', 'SUCCEEDED', 'FAILED', 'EXPIRED')),
+                    error jsonb,
+                    UNIQUE (job_id, number)
+                )
+                """)
 
     def price_revision(self) -> int:
         with self.connect() as db:
@@ -151,7 +181,10 @@ class JobStore:
                     attempts, attempt_id, worker_id, worker_node, result, error, catalogue_version,
                     CASE WHEN input_snapshot->'observed_quotes' IS DISTINCT FROM 'null'::jsonb
                         AND input_snapshot IS NOT NULL THEN NULL ELSE price_revision END AS price_revision,
-                    input_snapshot->>'sampled_at' AS input_sampled_at
+                    input_snapshot->>'sampled_at' AS input_sampled_at,
+                    coalesce((SELECT jsonb_agg(to_jsonb(attempt) - 'job_id' ORDER BY number)
+                              FROM trip_job_attempts AS attempt WHERE attempt.job_id = trip_jobs.id),
+                             '[]'::jsonb) AS attempt_history
                 FROM trip_jobs WHERE id = %s
                 """, (job_id,)).fetchone()
         return JobView.model_validate(row) if row is not None else None
@@ -167,12 +200,18 @@ class JobStore:
                     AND status IN ('QUEUED', 'RUNNING')
                     AND (deadline_at <= now() OR (status = 'RUNNING' AND attempt_deadline <= now()))
                 FOR UPDATE SKIP LOCKED
+            ), transitioned AS (
+                UPDATE trip_jobs AS job
+                SET status = CASE WHEN expired.can_retry THEN 'QUEUED' ELSE 'FAILED' END,
+                    finished_at = CASE WHEN expired.can_retry THEN NULL ELSE now() END,
+                    error = CASE WHEN expired.can_retry THEN NULL ELSE jsonb_build_object('status', expired.reason) END
+                FROM expired WHERE job.id = expired.id
+                RETURNING job.attempt_id, expired.reason
             )
-            UPDATE trip_jobs AS job
-            SET status = CASE WHEN expired.can_retry THEN 'QUEUED' ELSE 'FAILED' END,
-                finished_at = CASE WHEN expired.can_retry THEN NULL ELSE now() END,
-                error = CASE WHEN expired.can_retry THEN NULL ELSE jsonb_build_object('status', expired.reason) END
-            FROM expired WHERE job.id = expired.id
+            UPDATE trip_job_attempts AS attempt
+            SET status = 'EXPIRED', finished_at = clock_timestamp(),
+                error = jsonb_build_object('status', transitioned.reason)
+            FROM transitioned WHERE attempt.attempt_id = transitioned.attempt_id AND attempt.status = 'RUNNING'
             """, (MAX_ATTEMPTS, job_id, job_id))
 
     def has_queued_jobs(self) -> bool:
@@ -237,7 +276,7 @@ class JobStore:
                 return None
             db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (DISPATCH_LOCK,))
             self.expire(db)
-            return db.execute("""
+            claimed = db.execute("""
                 WITH next_job AS (
                     SELECT queued.id, picked.worker_id, picked.node
                     FROM trip_jobs AS queued
@@ -261,9 +300,17 @@ class JobStore:
                     worker_id = next_job.worker_id, worker_node = next_job.node,
                     price_revision = COALESCE(job.price_revision, (SELECT revision FROM fuel_price_state WHERE singleton))
                 FROM next_job WHERE job.id = next_job.id
-                RETURNING job.id, job.trip, job.attempt_id, job.worker_id, job.price_revision,
+                RETURNING job.id, job.trip, job.attempt_id, job.worker_id, job.worker_node,
+                    job.attempts, job.price_revision, job.attempt_deadline,
                     extract(epoch FROM job.attempt_deadline - clock_timestamp())::float AS attempt_seconds
                 """, (list(workers), list(workers.values()), MAX_ATTEMPTS, uuid4(), ATTEMPT_SECONDS)).fetchone()
+            if claimed:
+                db.execute("""
+                    INSERT INTO trip_job_attempts (attempt_id, job_id, number, worker_id, worker_node, started_at, deadline_at)
+                    VALUES (%(attempt_id)s, %(id)s, %(attempts)s, %(worker_id)s, %(worker_node)s,
+                            clock_timestamp(), %(attempt_deadline)s)
+                    """, claimed)
+            return claimed
 
     def finish(self, job_id: UUID, attempt_id: UUID, outcome: Plan | JobError) -> JobStatus | None:
         payload = Jsonb(outcome.model_dump(mode="json"))
@@ -285,4 +332,10 @@ class JobStore:
                 RETURNING job.status
                 """, (retryable, MAX_ATTEMPTS, job_id, attempt_id, "SUCCEEDED" if success else "FAILED",
                       payload if success else None, None if success else payload)).fetchone()
-        return completed["status"] if completed else None
+            if completed:
+                db.execute("""
+                    UPDATE trip_job_attempts SET status = %s, error = %s, finished_at = clock_timestamp()
+                    WHERE attempt_id = %s AND status = 'RUNNING'
+                    """, ("SUCCEEDED" if success else "FAILED", None if success else payload, attempt_id))
+                return completed["status"]
+        return None
