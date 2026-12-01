@@ -29,7 +29,7 @@ jobs:
       - run: docker compose config --quiet
       - name: Render Kubernetes overlays
         run: |
-          for overlay in local simulation recovery k3s carbon-demo; do
+          for overlay in local simulation recovery k3s carbon-demo ci; do
             echo "Rendering $overlay"
             kubectl kustomize "deploy/kubernetes/$overlay" > /dev/null || exit 1
           done
@@ -67,3 +67,128 @@ jobs:
       - name: Clean up smoke container
         if: always()
         run: docker rm -f fuel-stop-ci 2>/dev/null || true
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      worker: ${{ steps.images.outputs.worker }}
+      jobs: ${{ steps.images.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sign in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Publish commit-tagged images
+        id: images
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          for component in worker jobs; do
+            dockerfile=Dockerfile
+            if [[ "$component" == jobs ]]; then dockerfile=Dockerfile.jobs; fi
+            image="$repository-$component"
+            metadata="$RUNNER_TEMP/$component-build.json"
+            docker buildx build --file "$dockerfile" --tag "$image:$GITHUB_SHA" \
+              --label "org.opencontainers.image.source=$source" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --metadata-file "$metadata" --push .
+            digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$metadata")
+            echo "$component=$image@$digest" >> "$GITHUB_OUTPUT"
+            echo "- \`$image:$GITHUB_SHA\` → \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  deploy-test:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      packages: read
+    env:
+      KUBECONFIG: ${{ runner.temp }}/fuelroute-kind.kubeconfig
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.14"
+      - name: Prepare routing data for the deployment fixture
+        run: uv run --frozen python -m scripts.prepare_deployment_fixture "$RUNNER_TEMP/routing"
+      - name: Create the temporary kind cluster
+        run: |
+          cat > "$RUNNER_TEMP/kind.yaml" <<EOF
+          apiVersion: kind.x-k8s.io/v1alpha4
+          kind: Cluster
+          nodes:
+            - role: control-plane
+              extraMounts:
+                - hostPath: "$RUNNER_TEMP/routing"
+                  containerPath: /fuel-stop-routing-data
+                  readOnly: true
+              extraPortMappings:
+                - containerPort: 30081
+                  hostPort: 18001
+                  listenAddress: "127.0.0.1"
+          EOF
+          kind create cluster --name fuelroute-ci --config "$RUNNER_TEMP/kind.yaml" --wait 120s \
+            --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+      - name: Configure registry access and database password
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          kubectl apply -f deploy/kubernetes/base/platform/namespace.yaml
+          printf '%s:%s' "$GITHUB_ACTOR" "$GHCR_TOKEN" | base64 -w0 \
+            | jq -Rs '{auths: {"ghcr.io": {auth: .}}}' \
+            | kubectl -n fuel-stop create secret generic fuel-stop-registry \
+                --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin
+          printf 'PGPASSWORD=%s\n' "$(openssl rand -hex 24)" \
+            | kubectl -n fuel-stop create secret generic fuel-stop-db --from-env-file=/dev/stdin
+      - name: Deploy the exact published image digests
+        env:
+          WORKER_IMAGE: ${{ needs.publish.outputs.worker }}
+          JOBS_IMAGE: ${{ needs.publish.outputs.jobs }}
+        run: |
+          : "${WORKER_IMAGE:?missing published worker digest}" "${JOBS_IMAGE:?missing published jobs digest}"
+          cp -R deploy/kubernetes "$RUNNER_TEMP/kubernetes"
+          cd "$RUNNER_TEMP/kubernetes/ci"
+          kustomize edit set image "fuel-stop-worker=$WORKER_IMAGE" "fuel-stop-jobs=$JOBS_IMAGE"
+          kubectl apply -k .
+          kubectl -n fuel-stop rollout status statefulset/postgres --timeout=240s
+          for deployment in osrm fuel-stop-worker fuel-stop-api fuel-stop-controller; do
+            kubectl -n fuel-stop rollout status "deployment/$deployment" --timeout=240s
+          done
+          kubectl -n fuel-stop get pods -o wide
+      - name: Verify the public API trip reaches SUCCEEDED
+        run: |
+          set -o pipefail
+          uv run --frozen python -u -m scripts.check_trip_jobs --direct-only \
+            --trip-file tests/fixtures/deployment/trip.json --api-url http://127.0.0.1:18001 \
+            | tee "$RUNNER_TEMP/deployment-trip.txt"
+          {
+            echo "### Temporary Kubernetes deployment"
+            echo "All workloads rolled out and the public API completed the smoke trip."
+            echo
+            echo '~~~'
+            cat "$RUNNER_TEMP/deployment-trip.txt"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report rollout diagnostics
+        if: failure()
+        run: |
+          if kubectl get namespace fuel-stop > /dev/null 2>&1; then
+            kubectl -n fuel-stop get pods -o wide
+            kubectl -n fuel-stop get events --sort-by=.lastTimestamp
+            for deployment in osrm fuel-stop-worker fuel-stop-api fuel-stop-controller; do
+              kubectl -n fuel-stop logs "deployment/$deployment" --all-containers=true --tail=80 || true
+            done
+          fi
+      - name: Remove the temporary cluster
+        if: always()
+        run: kind delete cluster --name fuelroute-ci
