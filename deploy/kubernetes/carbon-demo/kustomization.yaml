@@ -34,13 +34,6 @@ patches:
         value:
           - name: CARBON_DEMO
             value: 'true'
-      - op: add
-        path: /spec/template/spec/containers/0/envFrom
-        value:
-          - configMapRef:
-              name: fuel-stop-jobs-config
-          - secretRef:
-              name: fuel-stop-db
   - target:
       kind: Deployment
       name: fuel-stop-controller

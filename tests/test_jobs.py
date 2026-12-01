@@ -228,6 +228,45 @@ def test_job_metrics_count_claims_once_and_attribute_terminal_outcomes(store):
         }
 
 
+def test_placement_history_replays_a_failed_write_after_restart(store, monkeypatch):
+    import json
+
+    from fuel_stop.placement import REGION_LABEL
+    from fuel_stop.placement_app import PLACEMENT_EVENT, Placement, app as placement_app
+    from tests.test_placement import FakeKubernetes
+
+    kube = FakeKubernetes()
+    kube.configuration.objective = "price"
+    original = Placement(kube, history=store)
+
+    def failed_write(event):
+        raise RuntimeError("event database temporarily unavailable")
+
+    monkeypatch.setattr(store, "save_placement_event", failed_write)
+    with pytest.raises(RuntimeError, match="temporarily unavailable"):
+        original.reconcile()
+    patch = kube.patches.pop()[1]
+    audit = patch["metadata"]["annotations"]
+    assert json.loads(audit[PLACEMENT_EVENT])["outcome"] == "move_requested"
+    kube.deployment["metadata"].update(annotations=audit, generation=3)
+    kube.deployment["spec"]["template"]["spec"]["nodeSelector"][REGION_LABEL] = "de"
+
+    restored = Placement(kube, history=JobStore())
+    restored.reconcile()
+    Placement(kube, history=JobStore()).reconcile()
+    events = store.placement_events(10)
+    assert [(event["target"], event["outcome"]) for event in events] == [("de", "move_requested")]
+    assert restored.events == events
+
+    restored.record(events[0]["time"] + 1, "de", "move_ready", "Replacement ready")
+    monkeypatch.setattr(placement_app.state, "placement", restored, raising=False)
+    api = TestClient(placement_app)
+    newest = api.get("/api/events?limit=1").raise_for_status().json()
+    assert newest["events"][0]["outcome"] == "move_ready"
+    older = api.get("/api/events", params={"limit": 1, "before": newest["next_before"]}).raise_for_status().json()
+    assert older == {"events": events, "next_before": None}
+
+
 def test_overall_deadline_applies_without_a_worker(store):
     receipt = store.submit(Trip.model_validate(TRIP))
     with store.connect() as db:

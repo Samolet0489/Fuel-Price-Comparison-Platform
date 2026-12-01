@@ -98,6 +98,16 @@ class JobStore:
                 )
                 """)
             db.execute("""
+                CREATE TABLE IF NOT EXISTS placement_events (
+                    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    event_key uuid NOT NULL UNIQUE,
+                    occurred_at timestamptz NOT NULL,
+                    target text NOT NULL,
+                    outcome text NOT NULL,
+                    reason text NOT NULL
+                )
+                """)
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS trip_jobs (
                     id uuid PRIMARY KEY,
                     status text NOT NULL DEFAULT 'QUEUED'
@@ -237,6 +247,23 @@ class JobStore:
     def resume(self, prefix: str):
         with self.connect() as db:
             return bool(db.execute("DELETE FROM worker_drains WHERE prefix = %s", (prefix,)).rowcount)
+
+    def save_placement_event(self, event: dict) -> int | None:
+        with self.connect() as db:
+            row = db.execute("""
+                INSERT INTO placement_events (event_key, occurred_at, target, outcome, reason)
+                VALUES (%(key)s, to_timestamp(%(time)s), %(target)s, %(outcome)s, %(reason)s)
+                ON CONFLICT (event_key) DO NOTHING RETURNING id
+                """, event).fetchone()
+            return row["id"] if row else None
+
+    def placement_events(self, limit: int, before: int | None = None):
+        with self.connect() as db:
+            return db.execute("""
+                SELECT id, extract(epoch FROM occurred_at)::float AS time, target, outcome, reason
+                FROM placement_events WHERE %s::bigint IS NULL OR id < %s
+                ORDER BY id DESC LIMIT %s
+                """, (before, before, limit)).fetchall()
 
     def planning_inputs(self, job_id: UUID) -> PlanningInputs | None:
         with self.connect() as db:
