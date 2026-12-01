@@ -192,24 +192,33 @@ execution still requires a separate storage/network/image distribution setup.
 
 ## Automated deployment acceptance
 
-The GitHub workflow builds the planner worker and the shared API/controller
-image. It runs the existing checks and renders each Kubernetes overlay.
+When a push to `main` passes the existing tests, image builds, and startup
+smoke check, GitHub Actions publishes the planner worker and shared
+API/controller images to GitHub Container Registry (GHCR). Each image gets
+the full commit SHA as its tag. The rollout uses the digest from the push
+for every application container, including the API and controller init
+containers.
 
-The delivery job needs an agreed registry where Actions can publish and the
-cluster can pull, a target cluster reachable by the runner, and prepared
-OSRM and station data. The PostgreSQL Secret must be available in the
-target namespace. After CI passes on `main`, publish both images with the
-full commit SHA as their tag. Deploy those published versions, including
-the shared image in the API and controller init containers, and wait for
-the rollout to finish.
+The deployment job creates a temporary single-node kind cluster on the
+GitHub-hosted runner. Its OSRM graph is built from a small synthetic road
+fixture. The public API still runs a live routing calculation through
+PostgreSQL, the controller, and the worker. Kubernetes waits for all
+rollouts, then the job submits a direct trip and validates the returned
+geometry, distance, and duration. The run summary records both tags and
+digests, the job ID, and the worker and node that completed it.
 
-Point this check at the deployed public API, using a local port-forward
-if the Service is internal:
+The workflow uses the automatic `GITHUB_TOKEN` with package write access
+for publishing and package read access for the deployment. The packages
+must grant this repository Actions access if they were created separately.
+The deployment job creates its registry and PostgreSQL Secrets in the
+temporary cluster and removes the cluster when the job ends. The physical
+two-laptop lab uses the [K3s guide](k3s-two-laptops.md).
+
+To run the same acceptance check against an existing Austria deployment:
 
 ```powershell
 uv run --frozen python -u -m scripts.check_trip_jobs --direct-only --api-url http://127.0.0.1:18001
 ```
 
-Acceptance requires a trip in the `SUCCEEDED` state with live road geometry,
-positive distance and duration, and a recorded job ID. Save the workflow
-run link with the rollout result and the job ID.
+Save the successful workflow run link with the rollout result and trip job
+ID for assessment.
