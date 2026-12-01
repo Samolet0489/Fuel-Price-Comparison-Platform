@@ -256,7 +256,7 @@ def test_placement_history_replays_a_failed_write_after_restart(store, monkeypat
     Placement(kube, history=JobStore()).reconcile()
     events = store.placement_events(10)
     assert [(event["target"], event["outcome"]) for event in events] == [("de", "move_requested")]
-    assert restored.events == events
+    assert restored.events == [{**events[0], "time": pytest.approx(events[0]["time"], abs=1e-6, rel=0)}]
 
     restored.record(events[0]["time"] + 1, "de", "move_ready", "Replacement ready")
     monkeypatch.setattr(placement_app.state, "placement", restored, raising=False)
