@@ -81,11 +81,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api-url", default="http://127.0.0.1:8001")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--direct-only", action="store_true", help="verify one live trip for deployment acceptance")
     mode.add_argument("--expect-unpriced", action="store_true", help="check the fallback in observed price mode")
     mode.add_argument("--check-ranking", action="store_true", help="require complete rankings for single- and multi-stop trips")
     args = parser.parse_args()
     with httpx.Client(base_url=args.api_url, timeout=5) as client:
-        check_trip(client, "direct-trip.json", "direct")
+        direct = check_trip_job(client, "direct-trip.json", "direct")
+        if args.direct_only:
+            route = direct["result"]["route"]
+            geometry = route["geometry"]
+            if (Decimal(route["distance_km"]) <= 0 or Decimal(route["duration_s"]) <= 0
+                    or geometry.get("type") != "LineString" or len(geometry.get("coordinates", [])) < 2):
+                raise RuntimeError(f"Job {direct['id']} did not return valid road geometry, distance, and duration")
+            print(f"Deployment trip {direct['id']} completed on {direct['worker_id']} ({direct['worker_node']})")
+            return
         expected = "prices_unavailable" if args.expect_unpriced else "stop"
         result = check_trip(client, "trip.json", expected, require_complete=args.check_ranking)
         has_cost = result["estimated_cost_eur"] is not None
