@@ -1,0 +1,53 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fuel-stop
+resources:
+  - ../base/platform
+  - worker-a
+  - worker-b
+  - catalogue-service.yaml
+patches:
+  - target:
+      kind: ConfigMap
+      name: fuel-stop-jobs-config
+    patch: |-
+      - op: remove
+        path: /data/WORKER_DISCOVERY_HOST
+      - op: replace
+        path: /data/WORKER_URL
+        value: http://fuel-stop-catalogue:8000
+      - op: add
+        path: /data/WORKER_URLS
+        value: http://fuel-stop-worker-a:8000,http://fuel-stop-worker-b:8000
+  - target:
+      kind: Deployment
+      name: (fuel-stop-api|fuel-stop-controller|osrm)
+    patch: |-
+      - op: add
+        path: /spec/template/spec/nodeSelector/fuelroute.io~1laptop
+        value: a
+  - target:
+      kind: StatefulSet
+      name: postgres
+    patch: |-
+      - op: add
+        path: /spec/template/spec/nodeSelector/fuelroute.io~1laptop
+        value: a
+  - target:
+      kind: PersistentVolumeClaim
+      name: trip-jobs
+    patch: |-
+      - op: add
+        path: /spec/storageClassName
+        value: local-path
+  - target:
+      kind: Deployment
+      name: osrm
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/0
+        value:
+          name: routing-data
+          hostPath:
+            path: /fuel-stop-routing-data
+            type: Directory

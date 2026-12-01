@@ -1,5 +1,6 @@
 """Simulated regional conditions and an explicitly bounded placement policy."""
 from dataclasses import dataclass
+from math import ceil
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,7 +40,8 @@ class Decision:
 
 
 def choose(scenario: Scenario, current: str | None, ready_regions: set[str],
-           last_change: float, now: float) -> Decision:
+           last_change: float, now: float, *, improvement=MIN_IMPROVEMENT,
+           cooldown=COOLDOWN_SECONDS) -> Decision:
     if not scenario.enabled:
         return Decision(None, "Automatic placement paused")
     environments = scenario.locations.model_dump()
@@ -54,9 +56,9 @@ def choose(scenario: Scenario, current: str | None, ready_regions: set[str],
     if best == current:
         return Decision(current, "Current location is best")
     current_value, best_value = environments[current][key], environments[best][key]
-    if current_value <= 0 or (current_value - best_value) / current_value < MIN_IMPROVEMENT:
-        return Decision(current, "Improvement is below the 10% switching threshold")
-    wait = max(0, int(COOLDOWN_SECONDS - (now - last_change) + 0.999))
+    if current_value <= 0 or (current_value - best_value) / current_value < improvement:
+        return Decision(current, f"Improvement is below the {improvement:.0%} switching threshold")
+    wait = max(0, ceil(cooldown - (now - last_change)))
     if wait:
-        return Decision(current, "Waiting for the 30-second cooldown", wait)
+        return Decision(current, f"Waiting for the {cooldown}-second cooldown", wait)
     return Decision(best, f"Lower simulated {'carbon intensity' if key == 'carbon_g_kwh' else 'electricity price'}")

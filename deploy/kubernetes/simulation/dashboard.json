@@ -2,7 +2,7 @@
   "uid": "fuel-placement",
   "title": "FuelRoute · Simulated regional placement",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "refresh": "5s",
   "timezone": "browser",
   "time": {
@@ -15,7 +15,7 @@
   ],
   "links": [
     {
-      "title": "Change simulated environment",
+      "title": "Manual lab controls",
       "url": "http://127.0.0.1:18010/",
       "type": "link",
       "targetBlank": true
@@ -824,6 +824,131 @@
         "defaults": {
           "unit": "short",
           "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 21,
+      "title": "Carbon reading age",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 68,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "fuel-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "fuel_sim_carbon_reading_age_seconds",
+          "legendFormat": "Reading age"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 22,
+      "title": "Relocation lifecycle",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 68,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "fuel-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "fuel_placement_outcomes_total",
+          "legendFormat": "{{outcome}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 23,
+      "title": "Drain and signal freshness",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 75,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "fuel-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "fuel_placement_draining",
+          "legendFormat": "Mobile draining"
+        },
+        {
+          "refId": "B",
+          "expr": "fuel_sim_carbon_reading_fresh",
+          "legendFormat": "Carbon fresh"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
           "color": {
             "mode": "palette-classic"
           }

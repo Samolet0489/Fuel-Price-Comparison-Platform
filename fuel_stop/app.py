@@ -3,10 +3,11 @@ import socket
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
+from time import sleep
 
 import httpx
 from fastapi import FastAPI, HTTPException, Response
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
 from .models import Plan, StationCatalogue, Trip
 from .boundary import AustriaBoundary
@@ -18,6 +19,7 @@ from .stations import LocalStations
 
 PLANS = Counter("fuel_plans_total", "Planning outcomes", ["status"])
 LATENCY = Histogram("fuel_plan_seconds", "Complete planning latency")
+ACTIVE_PLANS = Gauge("fuel_active_plans", "Planning requests in progress")
 DEFAULT_STATION_CATALOGUE = "data/osrm/stations.json"
 
 
@@ -73,8 +75,17 @@ def live():
     return {"status": "ok", "worker_id": socket.gethostname(), "node": os.getenv("NODE_NAME", "local")}
 
 
+@app.get("/health/idle", include_in_schema=False)
+def idle():
+    active, = ACTIVE_PLANS.collect()
+    return {"idle": active.samples[0].value == 0}
+
+
 @app.get("/health/ready")
 def ready(response: Response):
+    if os.getenv("CARBON_DEMO_FAIL_READINESS") == "true":
+        response.status_code = 503
+        return {**live(), "status": "not_ready", "dependency": "simulated_rollout_failure"}
     checks = {"boundary_ready": False, "stations_ready": False, "routing_ready": False}
     routing_url = os.getenv("OSRM_BASE_URL", "http://127.0.0.1:5000")
     client = app.state.client
@@ -118,7 +129,11 @@ def list_stations():
 def create_plan(trip: Trip):
     client = app.state.client
     prices = price_provider(client)
-    with LATENCY.time():
+    with ACTIVE_PLANS.track_inprogress(), LATENCY.time():
+        # Only the isolated checkpoint overlay sets this delay to demonstrate draining.
+        delay = float(os.getenv("CARBON_DEMO_PLAN_DELAY", "0"))
+        if delay:
+            sleep(delay)
         try:
             router = OSRMRouter(client, os.getenv("OSRM_BASE_URL", "http://127.0.0.1:5000"), boundary())
             stations = station_provider(client)

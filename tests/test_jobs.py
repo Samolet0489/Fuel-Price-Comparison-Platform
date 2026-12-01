@@ -12,7 +12,7 @@ psycopg = pytest.importorskip("psycopg", exc_type=ImportError)
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from fuel_stop.controller import dispatch, probe
+from fuel_stop.controller import dispatch, next_worker_order, probe
 from fuel_stop.jobs import JobError, JobStore
 from fuel_stop.models import Plan, Trip
 from fuel_stop.public_api import app
@@ -92,6 +92,45 @@ def test_expired_attempt_is_requeued_and_attempt_count_is_bounded(store):
     assert second["worker_id"] == "second" and second["attempt_id"] != first["attempt_id"]
     assert store.finish(receipt.id, second["attempt_id"], JobError(status="worker_unavailable")) == "FAILED"
     assert store.claim({"third": "c"}) is None
+
+
+def test_successive_jobs_can_use_both_ready_workers(store):
+    workers = {"worker-a": "node-a", "worker-b": "node-b"}
+    plan = Plan(status="direct", mode="live", message="Route found")
+    last_worker = None
+    for worker, node in [*workers.items(), ("worker-a", "node-a")]:
+        receipt = store.submit(Trip.model_validate(TRIP))
+        claim = store.claim(next_worker_order(workers, last_worker))
+        assert claim["id"] == receipt.id and claim["worker_id"] == worker
+        assert store.finish(receipt.id, claim["attempt_id"], plan) == "SUCCEEDED"
+        assert store.get(receipt.id).worker_node == node
+        last_worker = worker
+
+
+def test_drain_excludes_replacement_and_standby_can_take_work(store):
+    trip = Trip.model_validate(TRIP)
+    prefix = "fuel-stop-worker-"
+    mobile = "fuel-stop-worker-old"
+    replacement = "fuel-stop-worker-new"
+    standby = "reserve-fuel-stop-worker-standby"
+    plan = Plan(status="direct", mode="live", message="Route found")
+
+    first = store.submit(trip)
+    claimed = store.claim({mobile: "at", standby: "de"})
+    assert claimed["id"] == first.id and claimed["worker_id"] == mobile
+    assert store.drain(prefix)[1] == 1
+
+    second = store.submit(trip)
+    next_job = store.claim({replacement: "de", standby: "de"})
+    assert next_job["id"] == second.id and next_job["worker_id"] == standby
+    assert store.finish(first.id, claimed["attempt_id"], plan) == "SUCCEEDED"
+    assert store.drain(prefix)[1] == 0
+
+    third = store.submit(trip)
+    assert store.claim({replacement: "de"}) is None
+    store.resume(prefix)
+    resumed = store.claim({replacement: "de"})
+    assert resumed["id"] == third.id and resumed["worker_id"] == replacement
 
 
 def test_job_metrics_count_claims_once_and_attribute_terminal_outcomes(store):

@@ -14,6 +14,7 @@ JobStatus = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"]
 JOB_SECONDS = 90
 ATTEMPT_SECONDS = 30
 MAX_ATTEMPTS = 2
+DISPATCH_LOCK = "fuel_stop_dispatch_and_drain"
 
 
 class JobError(Model):
@@ -65,6 +66,12 @@ class JobStore:
                 )
                 """)
             db.execute("INSERT INTO fuel_price_state DEFAULT VALUES ON CONFLICT DO NOTHING")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS worker_drains (
+                    prefix text PRIMARY KEY,
+                    started_at timestamptz NOT NULL DEFAULT clock_timestamp()
+                )
+                """)
             db.execute("""
                 CREATE TABLE IF NOT EXISTS trip_jobs (
                     id uuid PRIMARY KEY,
@@ -158,19 +165,42 @@ class JobStore:
                 SELECT EXISTS (SELECT 1 FROM trip_jobs WHERE status = 'QUEUED') AS queued
                 """).fetchone()["queued"]
 
+    def drain(self, prefix: str) -> tuple[float, int]:
+        with self.connect() as db:
+            db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (DISPATCH_LOCK,))
+            db.execute("INSERT INTO worker_drains (prefix) VALUES (%s) ON CONFLICT DO NOTHING", (prefix,))
+            self.expire(db)
+            row = db.execute("""
+                SELECT extract(epoch FROM clock_timestamp() - started_at)::float AS seconds,
+                    (SELECT count(*) FROM trip_jobs WHERE status = 'RUNNING'
+                        AND starts_with(worker_id, prefix)) AS active
+                FROM worker_drains WHERE prefix = %s
+                """, (prefix,)).fetchone()
+            return row["seconds"], row["active"]
+
+    def resume(self, prefix: str):
+        with self.connect() as db:
+            return bool(db.execute("DELETE FROM worker_drains WHERE prefix = %s", (prefix,)).rowcount)
+
     def claim(self, workers: dict[str, str]):
         with self.connect() as db:
-            self.expire(db)
             if not workers:
                 return None
+            db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (DISPATCH_LOCK,))
+            self.expire(db)
             return db.execute("""
                 WITH next_job AS (
                     SELECT queued.id, picked.worker_id, picked.node
                     FROM trip_jobs AS queued
                     CROSS JOIN LATERAL (
-                        SELECT worker_id, node FROM unnest(%s::text[], %s::text[]) AS ready(worker_id, node)
+                        SELECT worker_id, node FROM unnest(%s::text[], %s::text[])
+                            WITH ORDINALITY AS ready(worker_id, node, priority)
                         WHERE ready.worker_id IS DISTINCT FROM queued.worker_id
-                        LIMIT 1
+                            AND NOT EXISTS (SELECT 1 FROM worker_drains
+                                WHERE starts_with(ready.worker_id, prefix))
+                            AND NOT EXISTS (SELECT 1 FROM trip_jobs AS running
+                                WHERE running.status = 'RUNNING' AND running.worker_id = ready.worker_id)
+                        ORDER BY priority LIMIT 1
                     ) AS picked
                     WHERE queued.status = 'QUEUED' AND queued.attempts < %s
                         AND queued.deadline_at > now()

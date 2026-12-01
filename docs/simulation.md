@@ -9,6 +9,42 @@ Only the planner worker relocates. The public API, trip controller, PostgreSQL,
 OSRM and monitoring stay on an infrastructure node. The existing `fuel-stop`
 single-node cluster on port 18001 is independent and is not recreated.
 
+## Automatic carbon demo
+
+Start Docker Desktop and prepare the Austrian routing data as described in
+the [Kubernetes setup](kubernetes.md). From PowerShell 7 at the repository root:
+
+```powershell
+./scripts/start_simulation.ps1 -CarbonDemo
+uv run --frozen python -u -m scripts.run_carbon_demo
+```
+
+Open the [placement timeline](http://127.0.0.1:28010/) and
+[Grafana dashboard](http://127.0.0.1:23000/d/fuel-placement) before the second
+command if you want to watch the run. It prints job IDs and a PASS line for
+each phase. Keep other trip traffic idle during the scripted run.
+
+1. The simulator publishes timestamped readings every two seconds. The
+   controller requires at least 20% improvement sustained over 10 seconds
+   of readings and imposes a 60-second cooldown between moves.
+2. PostgreSQL pauses assignments to the mobile worker while its active trip
+   finishes, and the reserve serves other jobs. The mobile worker has a
+   12-second test delay to make this visible. A drain times out after 20 seconds.
+3. Kubernetes rolls out the mobile worker. The controller verifies the
+   replacement's node, readiness, and image digest before resuming assignments.
+4. The simulator pauses updates until the readings age beyond 12 seconds and
+   the cooldown elapses. Placement holds while healthy workers keep serving jobs.
+5. Fresh readings trigger a second move with a readiness fault injected into
+   the replacement. The controller rolls back, then the script verifies that
+   the restored worker completes a new public API trip.
+
+Grafana shows carbon intensity, reading age and freshness, the pod-to-node
+mapping, drain state, and relocation outcomes. The public API's metrics
+provide queue depth, retries, latency, and completed and failed jobs by node.
+This mode uses the separate `fuel-stop-carbon` kind cluster and localhost
+ports 28010, 23000, 29090 (Prometheus), and 38001 (trip API). The readiness
+fault and test delay are confined to this overlay.
+
 ## Start
 
 Use PowerShell 7 in the repository root with Docker Desktop running Linux

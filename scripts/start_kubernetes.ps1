@@ -62,7 +62,7 @@ Invoke-Checked docker @('build', '-f', 'Dockerfile.jobs', '-t', 'fuel-stop-jobs:
 Invoke-Checked $KindPath @('load', 'docker-image', '--name', 'fuel-stop', 'fuel-stop-worker:0.2.0', 'fuel-stop-jobs:local')
 # Public images are pulled by Kubernetes. Exporting Docker Desktop's partially
 # cached multi-platform images to kind can fail on absent platform digests.
-Invoke-Kube @('apply', '-f', 'deploy/kubernetes/base/namespace.yaml')
+Invoke-Kube @('apply', '-f', 'deploy/kubernetes/base/platform/namespace.yaml')
 $existing = & kubectl --kubeconfig $kubeconfig --context kind-fuel-stop -n fuel-stop get secret fuel-stop-db --ignore-not-found -o name
 if ($LASTEXITCODE -ne 0) { throw 'Could not inspect database secret' }
 if (-not $existing) {

@@ -11,6 +11,27 @@ def test_objectives_choose_different_regions():
     assert choose(scenario, 'at', {'at', 'de'}, 0, 100).target == 'de'
 
 
+def test_automatic_carbon_requires_fresh_sustained_readings_then_cooldown():
+    from fuel_stop.carbon_demo import CarbonPolicy, CarbonReading
+
+    policy = CarbonPolicy()
+    scenario = Scenario()
+    scenario.locations.at.carbon_g_kwh = 300
+    def decide(stamp, now, changed=0):
+        reading = CarbonReading(at=300, de=400, observed_at=stamp)
+        return policy.decide(reading, scenario, 'de', {'at', 'de'}, changed, now)
+
+    assert decide(100, 100).wait_seconds == 10
+    assert decide(100, 110).target == 'de'
+    assert decide(108, 110).target == 'de'
+    assert decide(110, 110, changed=60).wait_seconds == 10
+    assert decide(120, 120, changed=60).target == 'at'
+    assert 'stale' in decide(120, 133).reason
+    assert decide(134, 134).wait_seconds == 10
+    scenario.locations.at.carbon_g_kwh = 330
+    assert 'below the 20%' in decide(135, 135).reason
+
+
 def test_cooldown_then_switch_and_threshold_prevents_flapping():
     scenario = Scenario()
     decision = choose(scenario, 'de', {'at', 'de'}, 90, 100)

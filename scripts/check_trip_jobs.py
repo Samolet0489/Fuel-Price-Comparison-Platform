@@ -33,7 +33,7 @@ def check_fuel_constraints(trip, result):
         raise RuntimeError("Route detour exceeds the trip limit")
 
 
-def check_trip(client: httpx.Client, filename: str, expected: str, *, updates=None, require_complete=False):
+def check_trip_job(client: httpx.Client, filename: str, expected: str, *, updates=None, require_complete=False):
     trip = json.loads((EXAMPLES / filename).read_text(encoding="utf-8"))
     trip.update(updates or {})
     start = monotonic()
@@ -67,9 +67,14 @@ def check_trip(client: httpx.Client, filename: str, expected: str, *, updates=No
                 check_fuel_constraints(trip, result)
             print(f"{job['id']} SUCCEEDED: {result['status']} ({result['route']['distance_km']} km) "
                   f"in {monotonic() - start:.1f}s, ranking_complete={result['ranking_complete']}")
-            return result
+            return job
         sleep(0.5)
     raise RuntimeError(f"{filename} job {receipt['id']} did not finish in time") from last_poll_error
+
+
+def check_trip(client: httpx.Client, filename: str, expected: str, *, updates=None, require_complete=False):
+    job = check_trip_job(client, filename, expected, updates=updates, require_complete=require_complete)
+    return job["result"]
 
 
 def main():

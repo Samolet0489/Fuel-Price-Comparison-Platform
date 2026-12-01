@@ -9,14 +9,15 @@
   <script defer src="/simulation.js"></script>
 </head>
 <body>
-  <header><div><span class="badge">FuelRoute · placement lab</span><h1>See your worker move.</h1></div><nav><a id="grafana" href="http://127.0.0.1:13000/d/fuel-placement">Grafana dashboard ↗</a><a href="http://127.0.0.1:28001/">Trip planner ↗</a><a href="/docs">Control API ↗</a></nav></header>
+  <header><div><span class="badge">FuelRoute · placement lab</span><h1>See your worker move.</h1></div><nav><a id="grafana" href="http://127.0.0.1:13000/d/fuel-placement">Grafana dashboard ↗</a><a id="trip-link" href="http://127.0.0.1:28001/">Trip planner ↗</a><a href="/docs">Control API ↗</a></nav></header>
   <div class="notice"><strong>Simulated countries. Real Kubernetes scheduling.</strong><br><span class="muted">Austria and Germany are virtual nodes on this laptop. Prices and carbon intensity below are invented inputs; they are not live grid data or measured emissions.</span></div>
   <div class="summary">
     <section class="card"><h2>Controller’s requested location</h2><div class="value" id="target">Connecting…</div><div id="reason" class="muted" role="status">Waiting for the controller</div></section>
     <section class="card"><h2>Observed ready worker</h2><div class="value" id="observed">Waiting…</div><div id="health" class="muted">Reading Kubernetes</div></section>
   </div>
-  <section class="card"><h2>Change the environment</h2><p>Select an objective, edit the conditions, then apply. The controller needs a 10% improvement and waits 30 seconds between voluntary moves. Making a location unavailable bypasses that cooldown.</p>
-    <div class="presets"><button type="button" data-preset="at-carbon">Austria cleaner</button><button type="button" data-preset="de-carbon">Germany cleaner</button><button type="button" data-preset="at-price">Austria cheaper</button><button type="button" data-preset="de-price">Germany cheaper</button></div>
+  <section class="card"><h2 id="environment-title">Change the environment</h2><p id="environment-help">Select an objective, edit the conditions, then apply. The controller needs a 10% improvement and waits 30 seconds between voluntary moves. Making a location unavailable bypasses that cooldown.</p>
+    <div class="presets" id="presets"><button type="button" data-preset="at-carbon">Austria cleaner</button><button type="button" data-preset="de-carbon">Germany cleaner</button><button type="button" data-preset="at-price">Austria cheaper</button><button type="button" data-preset="de-price">Germany cheaper</button></div>
+    <p id="carbon-feed" role="status" hidden></p>
     <form id="scenario">
       <div class="controls"><label>Optimize for<select id="objective"><option value="carbon">Lower carbon intensity</option><option value="price">Lower electricity price</option></select></label><label class="check"><input id="enabled" type="checkbox" checked>Automatic placement enabled</label></div>
       <div class="regions">
