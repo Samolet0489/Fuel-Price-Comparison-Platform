@@ -189,3 +189,36 @@ execution still requires a separate storage/network/image distribution setup.
 - [Geofabrik Austria snapshots](https://download.geofabrik.de/europe/austria.html)
 - [OSM full-relation endpoint](https://wiki.openstreetmap.org/wiki/API_v0.6#Full:_GET_/api/0.6/%5Bway%7Crelation%5D/%23id/full)
 - [OSM attribution and ODbL](https://www.openstreetmap.org/copyright)
+
+## Automated deployment acceptance
+
+When a push to `main` passes the existing tests, image builds, and startup
+smoke check, GitHub Actions publishes the planner worker and shared
+API/controller images to GitHub Container Registry (GHCR). Each image gets
+the full commit SHA as its tag. The rollout uses the digest from the push
+for every application container, including the API and controller init
+containers.
+
+The deployment job creates a temporary single-node kind cluster on the
+GitHub-hosted runner. Its OSRM graph is built from a small synthetic road
+fixture. The public API still runs a live routing calculation through
+PostgreSQL, the controller, and the worker. Kubernetes waits for all
+rollouts, then the job submits a direct trip and validates the returned
+geometry, distance, and duration. The run summary records both tags and
+digests, the job ID, and the worker and node that completed it.
+
+The workflow uses the automatic `GITHUB_TOKEN` with package write access
+for publishing and package read access for the deployment. The packages
+must grant this repository Actions access if they were created separately.
+The deployment job creates its registry and PostgreSQL Secrets in the
+temporary cluster and removes the cluster when the job ends. The physical
+two-laptop lab uses the [K3s guide](k3s-two-laptops.md).
+
+To run the same acceptance check against an existing Austria deployment:
+
+```powershell
+uv run --frozen python -u -m scripts.check_trip_jobs --direct-only --api-url http://127.0.0.1:18001
+```
+
+Save the successful workflow run link with the rollout result and trip job
+ID for assessment.

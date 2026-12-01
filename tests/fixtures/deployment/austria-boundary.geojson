@@ -1,0 +1,8 @@
+{
+  "type": "Feature",
+  "properties": {"osm_relation_id": 16239, "fixture": "Synthetic deployment smoke test"},
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [[[16.35, 48.19], [16.38, 48.19], [16.38, 48.22], [16.35, 48.22], [16.35, 48.19]]]
+  }
+}
