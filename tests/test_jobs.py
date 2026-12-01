@@ -12,7 +12,7 @@ psycopg = pytest.importorskip("psycopg", exc_type=ImportError)
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from fuel_stop.controller import dispatch, next_worker_order, probe
+from fuel_stop.controller import complete_job, dispatch, next_worker_order, probe
 from fuel_stop.jobs import JobError, JobStore
 from fuel_stop.models import Plan, Trip
 from fuel_stop.public_api import app
@@ -79,6 +79,11 @@ def test_retry_selects_another_ready_worker_and_ignores_late_reply(store):
     assert dispatched == ["worker-a", "worker-b"]
     assert job.status == "SUCCEEDED" and job.result.status == "direct"
     assert (job.attempts, job.worker_id, job.worker_node) == (2, "worker-b", "node-worker-b")
+    assert [(attempt.number, attempt.worker_id, attempt.status) for attempt in job.attempt_history] == [
+        (1, "worker-a", "FAILED"), (2, "worker-b", "SUCCEEDED"),
+    ]
+    assert job.attempt_history[0].error.status == "routing_unavailable"
+    assert all(attempt.finished_at >= attempt.started_at for attempt in job.attempt_history)
 
 
 def test_expired_attempt_is_requeued_and_attempt_count_is_bounded(store):
@@ -88,10 +93,56 @@ def test_expired_attempt_is_requeued_and_attempt_count_is_bounded(store):
     with store.connect() as db:
         db.execute("UPDATE trip_jobs SET attempt_deadline = now() WHERE id = %s", (receipt.id,))
     assert store.get(receipt.id).status == "QUEUED"
+    expired, = store.get(receipt.id).attempt_history
+    assert expired.status == "EXPIRED" and expired.error.status == "attempt_expired"
     second = store.claim(workers)
     assert second["worker_id"] == "second" and second["attempt_id"] != first["attempt_id"]
     assert store.finish(receipt.id, second["attempt_id"], JobError(status="worker_unavailable")) == "FAILED"
+    assert [attempt.status for attempt in store.get(receipt.id).attempt_history] == ["EXPIRED", "FAILED"]
     assert store.claim({"third": "c"}) is None
+
+
+def test_retry_reuses_pinned_inputs_when_catalogue_and_prices_change(store):
+    import json
+
+    snapshot = {
+        "catalogue": {"source": "Test", "data_timestamp": "2026-11-01T00:00:00Z", "stations": []},
+        "sampled_at": "2026-11-01T12:00:00Z", "supports_multi_stop": True, "price_source": "Generated",
+        "observed_quotes": None,
+    }
+    submitted = store.submit(Trip.model_validate(TRIP))
+    assert store.regenerate_prices() == 1
+    requested = []
+
+    def handler(request):
+        if request.url.path == "/planning-inputs":
+            assert request.url.host == "first"
+            return httpx.Response(200, json=snapshot)
+        assert request.url.path == "/plan/pinned"
+        requested.append(json.loads(request.content))
+        if request.url.host == "first":
+            return httpx.Response(503, json={"detail": {"status": "routing_unavailable"}})
+        return httpx.Response(200, json={"status": "direct", "mode": "live", "message": "done"})
+
+    async def verify():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            first = store.claim({"first": "a"})
+            await complete_job(client, store, "http://first", first)
+            job = store.get(submitted.id)
+            version = job.catalogue_version
+            assert version and job.price_revision == 0 and job.status == "QUEUED"
+            snapshot["catalogue"]["source"] = "Changed catalogue"
+            assert store.regenerate_prices() == 2
+            second = store.claim({"second": "b"})
+            await complete_job(client, store, "http://second", second)
+            done = store.get(submitted.id)
+            assert done.status == "SUCCEEDED" and done.catalogue_version == version
+            assert done.price_revision == 0
+
+    asyncio.run(verify())
+    assert len(requested) == 2 and requested[0] == requested[1]
+    assert requested[1]["inputs"]["catalogue"]["source"] == "Test"
+    assert requested[1]["price_revision"] == 0
 
 
 def test_successive_jobs_can_use_both_ready_workers(store):
@@ -175,6 +226,45 @@ def test_job_metrics_count_claims_once_and_attribute_terminal_outcomes(store):
             (("status", "FAILED"), ("worker_node", "unassigned")): 1,
             (("status", "SUCCEEDED"), ("worker_node", "node-b")): 1,
         }
+
+
+def test_placement_history_replays_a_failed_write_after_restart(store, monkeypatch):
+    import json
+
+    from fuel_stop.placement import REGION_LABEL
+    from fuel_stop.placement_app import PLACEMENT_EVENT, Placement, app as placement_app
+    from tests.test_placement import FakeKubernetes
+
+    kube = FakeKubernetes()
+    kube.configuration.objective = "price"
+    original = Placement(kube, history=store)
+
+    def failed_write(event):
+        raise RuntimeError("event database temporarily unavailable")
+
+    monkeypatch.setattr(store, "save_placement_event", failed_write)
+    with pytest.raises(RuntimeError, match="temporarily unavailable"):
+        original.reconcile()
+    patch = kube.patches.pop()[1]
+    audit = patch["metadata"]["annotations"]
+    assert json.loads(audit[PLACEMENT_EVENT])["outcome"] == "move_requested"
+    kube.deployment["metadata"].update(annotations=audit, generation=3)
+    kube.deployment["spec"]["template"]["spec"]["nodeSelector"][REGION_LABEL] = "de"
+
+    restored = Placement(kube, history=JobStore())
+    restored.reconcile()
+    Placement(kube, history=JobStore()).reconcile()
+    events = store.placement_events(10)
+    assert [(event["target"], event["outcome"]) for event in events] == [("de", "move_requested")]
+    assert restored.events == [{**events[0], "time": pytest.approx(events[0]["time"], abs=1e-6, rel=0)}]
+
+    restored.record(events[0]["time"] + 1, "de", "move_ready", "Replacement ready")
+    monkeypatch.setattr(placement_app.state, "placement", restored, raising=False)
+    api = TestClient(placement_app)
+    newest = api.get("/api/events?limit=1").raise_for_status().json()
+    assert newest["events"][0]["outcome"] == "move_ready"
+    older = api.get("/api/events", params={"limit": 1, "before": newest["next_before"]}).raise_for_status().json()
+    assert older == {"events": events, "next_before": None}
 
 
 def test_overall_deadline_applies_without_a_worker(store):

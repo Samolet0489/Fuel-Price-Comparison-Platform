@@ -8,9 +8,10 @@ import time
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from prometheus_client import CollectorRegistry, Counter, Gauge, generate_latest, CONTENT_TYPE_LATEST
 
@@ -28,6 +29,7 @@ PREVIOUS_REGION = "simulation.fuel-stop/previous-ready-region"
 MOVE_PENDING = "simulation.fuel-stop/move-pending"
 FAILED_REGION = "simulation.fuel-stop/failed-region"
 FAILED_SCENARIO = "simulation.fuel-stop/failed-scenario"
+PLACEMENT_EVENT = "simulation.fuel-stop/audit-event"
 MOVE_TIMEOUT_SECONDS = 60
 
 
@@ -64,10 +66,17 @@ class Kubernetes:
             return False
 
 
+def placement_event(now, target, outcome, reason):
+    return {"key": str(uuid4()), "time": now, "target": target, "outcome": outcome, "reason": reason}
+
+
 class Placement:
-    def __init__(self, kube, demo_jobs=None):
+    def __init__(self, kube, demo_jobs=None, history=None):
         self.kube = kube
         self.demo_jobs = demo_jobs
+        self.history = history
+        self.history_loaded = False
+        self.last_kube_event = None
         self.carbon_reading = None
         self.carbon_policy = CarbonPolicy()
         self.drain_started = False
@@ -99,9 +108,27 @@ class Placement:
         self.draining = Gauge("fuel_placement_draining", "Mobile worker dispatch is paused", registry=self.registry)
 
     def record(self, now, target, outcome, reason):
-        self.outcomes.labels(outcome).inc()
+        self.store_event(placement_event(now, target, outcome, reason))
+
+    def store_event(self, event):
+        entry = {field: value for field, value in event.items() if field != "key"}
+        if self.history is not None:
+            event_id = self.history.save_placement_event(event)
+            if event_id is None:
+                return
+            entry["id"] = event_id
+        self.outcomes.labels(event["outcome"]).inc()
         with self.lock:
-            self.events = ([{"time": now, "target": target, "outcome": outcome, "reason": reason}] + self.events)[:30]
+            self.events = ([entry] + self.events)[:30]
+
+    def patch_with_event(self, patch, event):
+        # Journal Kubernetes transitions in the same patch as the move. If the
+        # DB write fails, the next reconciliation replays this UUID before moving again.
+        if self.history is not None:
+            patch["metadata"]["annotations"][PLACEMENT_EVENT] = json.dumps(event)
+        self.kube.request("PATCH", ROOT, patch)
+        self.store_event(event)
+        self.last_kube_event = event["key"]
 
     def resume(self):
         if self.demo_jobs is not None:
@@ -122,6 +149,18 @@ class Placement:
                 scenario.locations.at.carbon_g_kwh = reading.at
                 scenario.locations.de.carbon_g_kwh = reading.de
         deployment = self.kube.request("GET", ROOT)
+        if self.history is not None:
+            if not self.history_loaded:
+                events = self.history.placement_events(30)
+                with self.lock:
+                    self.events = events
+                self.history_loaded = True
+            audit = deployment["metadata"].get("annotations", {}).get(PLACEMENT_EVENT)
+            if audit:
+                event = json.loads(audit)
+                if event["key"] != self.last_kube_event:
+                    self.store_event(event)
+                    self.last_kube_event = event["key"]
         nodes = self.kube.request("GET", "/api/v1/nodes")["items"]
         pods = self.kube.request("GET", f"/api/v1/namespaces/{NAMESPACE}/pods?labelSelector=app%3Dfuel-stop-worker")["items"]
         node_regions, ready_regions, observations = {}, set(), []
@@ -258,21 +297,21 @@ class Placement:
             if demo:
                 fault = "true" if outcome == "move_requested" and reading and reading.fail_replacement else None
                 patch["spec"]["template"]["metadata"] = {"annotations": {FAULT_ANNOTATION: fault}}
-            self.kube.request("PATCH", ROOT, patch)
+            self.patch_with_event(patch, placement_event(now, target, outcome, reason))
             current, last = target, now
             settled = False
             self.changes.labels(current).inc()
-            self.record(now, current, outcome, reason)
         elif settled and pending:
-            self.kube.request("PATCH", ROOT, {"metadata": {
+            outcome = "rollback_ready" if annotations.get(FAILED_REGION) else "move_ready"
+            self.patch_with_event({"metadata": {
                 "resourceVersion": deployment["metadata"]["resourceVersion"],
                 "annotations": {MOVE_PENDING: None, PREVIOUS_REGION: None, EXPECTED_IMAGE: None},
-            }})
+            }}, placement_event(now, current, outcome, "Worker ready on requested node"))
             self.resume()
-            self.record(now, current, "rollback_ready" if annotations.get(FAILED_REGION) else "move_ready",
-                        "Worker ready on requested node; assignments resumed")
         elif demo and not pending and (not self.drain_started or not standby_ready or not ready_images or decision.target == current
                                        or decision.target is None):
+            if self.drain_started:
+                self.record(now, current, "drain_cancelled", reason)
             self.resume()
         if demo:
             self.carbon_age.set(max(0, now - reading.observed_at) if reading else float("nan"))
@@ -313,12 +352,13 @@ class Placement:
 @asynccontextmanager
 async def lifespan(app):
     kube = Kubernetes()
-    demo_jobs = None
-    if os.getenv("CARBON_DEMO") == "true":
+    demo = os.getenv("CARBON_DEMO") == "true"
+    history = None
+    if demo or os.getenv("PGHOST") or os.getenv("DATABASE_URL"):
         from .jobs import JobStore
 
-        demo_jobs = JobStore()
-    app.state.placement = Placement(kube, demo_jobs)
+        history = JobStore()
+    app.state.placement = Placement(kube, demo_jobs=history if demo else None, history=history)
     stop = threading.Event()
     thread = threading.Thread(target=app.state.placement.run, args=(stop,), daemon=True)
     thread.start()
@@ -347,6 +387,15 @@ def state():
     placement = app.state.placement
     with placement.lock:
         return {**placement.snapshot, "events": list(placement.events)}
+
+
+@app.get("/api/events")
+def placement_history(limit: int = Query(50, ge=1, le=100), before: int | None = Query(None, gt=0)):
+    history = app.state.placement.history
+    if history is None:
+        raise HTTPException(503, "Placement event storage is unavailable")
+    events = history.placement_events(limit + 1, before)
+    return {"events": events[:limit], "next_before": events[limit - 1]["id"] if len(events) > limit else None}
 
 
 @app.put("/api/scenario")

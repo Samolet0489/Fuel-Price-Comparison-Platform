@@ -1,6 +1,7 @@
 import os
 import socket
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from time import sleep
@@ -9,13 +10,13 @@ import httpx
 from fastapi import FastAPI, HTTPException, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
-from .models import Plan, StationCatalogue, Trip
+from .models import PinnedPlanRequest, Plan, PlanningInputs, StationCatalogue, Trip
 from .boundary import AustriaBoundary
 from .generated_prices import generated_prices_enabled
 from .planner import BorderRestrictedRoute, DependencyUnavailable, NoRoute, OutsideAustria, plan
 from .providers import (LOCAL_PRICE_FILENAME, LOCAL_PRICE_SOURCE, AuthorisedPrices, GeneratedPrices,
-                        OSRMRouter, OSMStations)
-from .stations import LocalStations
+                        OSRMRouter, OSMStations, PinnedPrices)
+from .stations import CapturedCandidates, LocalStations
 
 PLANS = Counter("fuel_plans_total", "Planning outcomes", ["status"])
 LATENCY = Histogram("fuel_plan_seconds", "Complete planning latency")
@@ -127,8 +128,48 @@ def list_stations():
 
 @app.post("/plan", response_model=Plan)
 def create_plan(trip: Trip):
+    return calculate(trip)
+
+
+@app.post("/planning-inputs", response_model=PlanningInputs, include_in_schema=False)
+def planning_inputs(trip: Trip):
     client = app.state.client
+    try:
+        boundary().validate_trip(trip)
+        provider = station_provider(client)
+        if isinstance(provider, LocalStations):
+            stations = provider.load()
+            catalogue = StationCatalogue(source=provider.source, data_timestamp=provider.data_timestamp, stations=stations)
+        else:
+            stations = provider.candidates(trip)
+            catalogue = StationCatalogue(source="OpenStreetMap / Overpass", data_timestamp=datetime.now(timezone.utc),
+                                         stations=stations)
+    except OutsideAustria:
+        raise HTTPException(422, detail={"status": "outside_austria"}) from None
+    except DependencyUnavailable as exc:
+        raise HTTPException(503, detail={"status": f"{exc.dependency}_unavailable", "reason": exc.reason}) from None
+
     prices = price_provider(client)
+    quotes = None
+    if not isinstance(prices, GeneratedPrices):
+        station_ids = {station.id for station in stations}
+        try:
+            quotes = [quote for quote in prices.quotes(trip.fuel_type)
+                      if quote.station_id in station_ids and quote.fuel_type == trip.fuel_type]
+        except DependencyUnavailable:
+            quotes = []
+    return PlanningInputs(catalogue=catalogue, supports_multi_stop=isinstance(provider, LocalStations),
+                          sampled_at=datetime.now(timezone.utc), price_source=prices.source,
+                          price_retrieved_at=prices.retrieved_at, observed_quotes=quotes)
+
+
+@app.post("/plan/pinned", response_model=Plan, include_in_schema=False)
+def create_pinned_plan(request: PinnedPlanRequest):
+    return calculate(request.trip, request.inputs, request.price_revision)
+
+
+def calculate(trip: Trip, inputs: PlanningInputs | None = None, revision: int = 0):
+    client = app.state.client
     with ACTIVE_PLANS.track_inprogress(), LATENCY.time():
         # Only the isolated checkpoint overlay sets this delay to demonstrate draining.
         delay = float(os.getenv("CARBON_DEMO_PLAN_DELAY", "0"))
@@ -136,8 +177,12 @@ def create_plan(trip: Trip):
             sleep(delay)
         try:
             router = OSRMRouter(client, os.getenv("OSRM_BASE_URL", "http://127.0.0.1:5000"), boundary())
-            stations = station_provider(client)
-            result = plan(trip, router, stations, prices)
+            if inputs is None:
+                result = plan(trip, router, station_provider(client), price_provider(client))
+            else:
+                stations = (LocalStations(inputs.catalogue, router.boundary) if inputs.supports_multi_stop
+                            else CapturedCandidates(inputs.catalogue))
+                result = plan(trip, router, stations, PinnedPrices(inputs, revision), now=inputs.sampled_at)
             PLANS.labels(result.status).inc()
             return result
         except OutsideAustria:

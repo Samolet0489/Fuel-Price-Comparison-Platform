@@ -55,7 +55,7 @@ if os.getenv("NODE_NAME") == {blocked_node!r}:
     os.environ["STATION_CATALOGUE_FILE"] = "/missing-recovery-test/stations.json"
 
 async def test_worker(scope, receive, send):
-    if {hold!r} and scope["type"] == "http" and scope["path"] == "/plan":
+    if {hold!r} and scope["type"] == "http" and scope["path"] in ("/plan", "/plan/pinned"):
         print({PLAN_STARTED!r}, flush=True)
         await asyncio.sleep(15)
     await app(scope, receive, send)

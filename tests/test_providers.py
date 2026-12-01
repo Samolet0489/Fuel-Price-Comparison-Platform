@@ -116,9 +116,11 @@ def test_api_complete_plan_with_saved_http_contracts(monkeypatch):
     monkeypatch.setenv("PRICE_FEED_URL", "https://prices.test")
     monkeypatch.setenv("PRICE_SOURCE", "Synthetic contract feed")
     monkeypatch.setenv("PRICE_PERMISSION_REFERENCE", "test-only")
+    pinned_only = False
 
     def handler(request):
         if request.url.host == "overpass.test":
+            assert not pinned_only
             return httpx.Response(200, json={"elements": [{"type": "node", "id": 42,
                 "lat": 48, "lon": 16, "tags": {"name": "Synthetic station"}}]})
         if request.url.host == "osrm.test":
@@ -126,6 +128,7 @@ def test_api_complete_plan_with_saved_http_contracts(monkeypatch):
             legs = [200000] if len(points) == 2 else [80000, 120000]
             return httpx.Response(200, json=osrm_response(points, legs))
         assert request.url.host == "prices.test"
+        assert not pinned_only
         return httpx.Response(200, json={"quotes": [{"station_id": "node/42", "fuel_type": "diesel",
             "eur_per_l": "1.60", "observed_at": datetime.now(timezone.utc).isoformat()}]})
 
@@ -140,6 +143,10 @@ def test_api_complete_plan_with_saved_http_contracts(monkeypatch):
         assert result["station"]["id"] == "node/42"
         assert result["stations_compared"] == result["priced_stations"] == 1
         assert result["ranking_complete"] is True
+        snapshot = http.post("/planning-inputs", json=TRIP).raise_for_status().json()
+        pinned_only = True
+        repeated = http.post("/plan/pinned", json={"trip": TRIP, "inputs": snapshot, "price_revision": 0})
+        assert repeated.raise_for_status().json()["estimated_cost_eur"] == "11.20"
 
 
 def test_malformed_station_response():

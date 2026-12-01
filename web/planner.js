@@ -315,6 +315,15 @@ function showNote(id, message) {
     note.hidden = !message;
 }
 
+function quoteAge(timestamp) {
+    if (!timestamp) return "";
+    const seconds = Math.floor((Date.now() - Date.parse(timestamp)) / 1000);
+    if (!Number.isFinite(seconds) || seconds < 0) return "";
+    if (seconds < 60) return seconds === 0 ? "Just now" : `${seconds}s ago`;
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+    return `${Math.floor(seconds / 3600)} h ago`;
+}
+
 function showResult(start, end, trip, result) {
     const stops = result.stops ?? [];
     const multiStop = stops.length > 1;
@@ -341,6 +350,9 @@ function showResult(start, end, trip, result) {
         addMetric("Est. cost", result.estimated_cost_eur == null ? "Unavailable" : euros.format(result.estimated_cost_eur));
     }
     if (result.price_eur_per_l != null) addMetric("Price per litre", unitPrice.format(result.price_eur_per_l));
+    const age = quoteAge(result.price_timestamp);
+    if (age) addMetric("Quote age", age);
+    if (result.fuel_burned_l != null) addMetric("Fuel burned", `${litres.format(result.fuel_burned_l)} L`);
     if (result.arrival_fuel_l != null) addMetric("Arrival fuel", `${litres.format(result.arrival_fuel_l)} L`);
 
     const stopList = byId("fuel-stops");
@@ -352,7 +364,8 @@ function showResult(start, end, trip, result) {
             const station = document.createElement("strong");
             station.textContent = stop.station.name;
             const price = stop.price_eur_per_l == null ? "" : ` · ${unitPrice.format(stop.price_eur_per_l)}/L`;
-            item.append(station, ` · Buy ${litres.format(stop.litres_to_buy)} L${price}`);
+            const stopAge = quoteAge(stop.price_timestamp);
+            item.append(station, ` · Buy ${litres.format(stop.litres_to_buy)} L${price}${stopAge ? ` · Quote ${stopAge.toLowerCase()}` : ""}`);
             stopList.append(item);
         }
     }
@@ -368,8 +381,9 @@ function showResult(start, end, trip, result) {
     if (result.status === "no_feasible_stop") priceNote = "The stations checked did not meet the trip’s fuel and detour requirements.";
     showNote("price-note", priceNote);
     const next = result.runner_up;
+    const nextAge = quoteAge(next?.price_timestamp);
     showNote("runner-up", next
-        ? `Runner-up: ${next.station.name} · ${euros.format(next.estimated_cost_eur)} · ${euros.format(result.savings_eur)} savings at the recommended stop`
+        ? `Runner-up: ${next.station.name} · ${euros.format(next.estimated_cost_eur)}${nextAge ? ` · Quote ${nextAge.toLowerCase()}` : ""} · ${euros.format(result.savings_eur)} savings at the recommended stop`
         : "");
     showNote("coverage", result.status === "direct" ? "" :
         `${result.stations_compared} checked · ${result.feasible_stations} feasible · ${result.priced_stations} priced`);

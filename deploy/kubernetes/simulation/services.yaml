@@ -162,6 +162,10 @@
           {
             "name": "simulation",
             "image": "fuel-stop-jobs:local",
+            "envFrom": [
+              {"configMapRef": {"name": "fuel-stop-jobs-config"}},
+              {"secretRef": {"name": "fuel-stop-db"}}
+            ],
             "ports": [
               {
                 "name": "http",

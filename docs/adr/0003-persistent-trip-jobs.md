@@ -33,11 +33,14 @@ queue would be simple to run, but its jobs would be lost on process restart.
 A dedicated broker could support more consumers and queue features, but would
 add another service while still requiring persistent job status and results.
 
-PostgreSQL gives the queue and results one transactional store. It also puts
-the API and dispatch path behind the same database dependency. The current
-controller processes one job at a time per instance. Polling adds traffic,
-and the job row keeps the latest attempt details. A complete attempt history
-and a station/price revision pinned across retries remain follow-up work.
+PostgreSQL gives the queue, results, and attempt history one transactional
+store. It also puts the API and dispatch path behind the same database
+dependency. Polling adds traffic. Each new job records the generated price
+revision on submission. Before calculation, the controller archives the
+station catalogue under a content hash and records the price inputs at the
+same sampling time. Observed mode archives the returned quotes. Each retry
+loads those same inputs from PostgreSQL, including when a different worker
+handles it. Archiving adds a worker request before the first calculation.
 
 ## Verification
 

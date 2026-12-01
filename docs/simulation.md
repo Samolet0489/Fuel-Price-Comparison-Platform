@@ -202,9 +202,10 @@ controller continues dispatching jobs and is distinct from this placement
 controller.
 
 Prometheus and Grafana have PVCs. Prometheus retains up to 24 hours or 1 GB of
-history. The control page's short list of recent placement requests and the
-switch counter reset on placement-controller restart; the observed time series
-already stored in Prometheus remain. Deleting this cluster loses its database,
+history. PostgreSQL keeps the placement events across controller restarts.
+The control page displays the latest 30 events. Use `GET /api/events?limit=50`
+and pass the returned `next_before` as `before` to read older pages. The
+Prometheus process counters reset on controller restart. Deleting this cluster loses its database,
 scenario and monitoring history; it leaves host map files and the original
 cluster intact.
 

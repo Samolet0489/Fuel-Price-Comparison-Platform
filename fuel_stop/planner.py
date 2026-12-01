@@ -52,6 +52,7 @@ def plan(trip: Trip, router: Router, stations: Stations, prices: Prices,
     direct_arrival = trip.current_fuel_l - direct.distance_km * rate
     if direct_arrival >= trip.arrival_reserve_l:
         return Plan(status="direct", mode=mode, route=direct, litres_to_buy=0,
+                    fuel_burned_l=direct.distance_km * rate,
                     estimated_cost_eur=0, arrival_fuel_l=direct_arrival, detour_km=0,
                     message="Destination reachable with the requested arrival reserve")
 
@@ -156,7 +157,8 @@ def plan(trip: Trip, router: Router, stations: Stations, prices: Prices,
         )
         return Plan(status="prices_unavailable", **common, station=station, route=route,
                     stops=[single_stop(station, route, trip, buy)],
-                    litres_to_buy=buy, arrival_fuel_l=arrival, detour_km=detour,
+                    litres_to_buy=buy, fuel_burned_l=trip.current_fuel_l + buy - arrival,
+                    arrival_fuel_l=arrival, detour_km=detour,
                     message="No usable price quotes; showing the least-detour feasible stop")
 
     cost, _, _, _, station, route, buy, arrival, detour, quote = ranked[0]
@@ -175,6 +177,7 @@ def plan(trip: Trip, router: Router, stations: Stations, prices: Prices,
     return Plan(status="stop", **common, station=station, route=route,
                 stops=[single_stop(station, route, trip, buy, quote)],
                 litres_to_buy=buy, estimated_cost_eur=estimated_cost, runner_up=runner_up, savings_eur=savings,
+                fuel_burned_l=trip.current_fuel_l + buy - arrival,
                 arrival_fuel_l=arrival, detour_km=detour, price_eur_per_l=quote.eur_per_l,
                 price_timestamp=quote.observed_at,
                 message="Estimated fuel purchase cost for the recommended route")
@@ -210,6 +213,7 @@ def chain_plan(search, chain, direct, common, compared, feasible, ranked, quotes
     detour = max(Decimal(0), route.distance_km - direct.distance_km)
     if not stops:
         return Plan(status="direct", mode=common["mode"], route=route, litres_to_buy=0,
+                    fuel_burned_l=search.trip.current_fuel_l - fuel,
                     estimated_cost_eur=0, arrival_fuel_l=fuel, detour_km=detour,
                     message="Destination reachable with the requested arrival reserve")
     total = chain_cost(stops, quotes)
@@ -229,9 +233,10 @@ def chain_plan(search, chain, direct, common, compared, feasible, ranked, quotes
         "feasible_stations": len(stop_ids | {row[0].id for row in feasible}),
         "priced_stations": len((stop_ids & quotes.keys()) | {row[4].id for row in ranked}),
     }
+    purchased = sum(stop.litres_to_buy for stop in stops)
     return Plan(status="stop" if priced else "prices_unavailable", **coverage,
                 station=first.station if first else None, stops=stops, route=route,
-                litres_to_buy=sum(stop.litres_to_buy for stop in stops),
+                litres_to_buy=purchased, fuel_burned_l=search.trip.current_fuel_l + purchased - fuel,
                 arrival_fuel_l=fuel, detour_km=detour,
                 estimated_cost_eur=cost, price_eur_per_l=first.price_eur_per_l if first else None,
                 price_timestamp=first.price_timestamp if first else None,
