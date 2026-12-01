@@ -61,6 +61,10 @@ def test_saved_cases(case):
     replay = Replay(case)
     result = plan(replay.trip, replay, replay, replay, mode="replay", now=NOW)
     assert result.status == case["expected"]
+    if result.route:
+        assert result.fuel_burned_l == replay.trip.current_fuel_l + result.litres_to_buy - result.arrival_fuel_l
+    else:
+        assert result.fuel_burned_l is None
     if "winner" in case:
         assert result.station.id == case["winner"]
         assert result.arrival_fuel_l >= replay.trip.arrival_reserve_l

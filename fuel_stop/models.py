@@ -107,6 +107,7 @@ class Plan(Model):
     station: Station | None = None
     stops: list[FuelStop] = Field(default_factory=list)
     litres_to_buy: Decimal | None = None
+    fuel_burned_l: Decimal | None = Field(default=None, ge=0)
     estimated_cost_eur: Decimal | None = None
     arrival_fuel_l: Decimal | None = None
     detour_km: Decimal | None = None
