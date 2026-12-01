@@ -1,0 +1,48 @@
+@startuml
+title FuelRoute software components
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam componentStyle uml2
+skinparam componentBackgroundColor #EDF6FA
+skinparam componentBorderColor #376981
+skinparam databaseBackgroundColor #EDF6FA
+skinparam databaseBorderColor #376981
+skinparam ArrowColor #294D61
+
+component "Trip map" as Map
+
+package "Trip planning" {
+  component "Public trip API" as API
+  component "Trip job controller" as Dispatch
+  database "PostgreSQL" as DB
+  component "Planner workers\n(same image)" as Worker
+  component "Local OSRM" as OSRM
+  artifact "Austrian station catalogue\nand country boundary" as Data
+}
+
+package "Automatic placement lab" {
+  component "Simulated carbon feed" as Feed
+  component "Placement controller" as Placement
+  component "Prometheus" as Prom
+  component "Grafana" as Grafana
+}
+
+component "Kubernetes API" as Kube
+
+Map ..> API : trips, stations, prices
+API ..> DB : jobs and price revision
+API ..> Worker : station catalogue endpoint
+Dispatch ..> DB : claim and record attempts
+Dispatch ..> Worker : readiness, inputs, plans
+Worker ..> OSRM : road routes
+Worker ..> Data : reads local files
+
+Feed ..> Placement : timestamped readings
+Placement ..> DB : drain state and placement history
+Placement ..> Kube : observe pods and patch Deployment
+Grafana ..> Prom : query metrics
+Prom ..> Kube : discover planner pods
+Prom ..> Placement : scrape placement metrics
+Prom ..> API : scrape job metrics
+Prom ..> Worker : scrape planning metrics
+@enduml

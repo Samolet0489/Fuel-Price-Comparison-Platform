@@ -1,0 +1,66 @@
+@startuml
+title FuelRoute trip planning
+hide footbox
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam sequenceArrowColor #294D61
+skinparam sequenceLifeLineBorderColor #738D9C
+skinparam sequenceParticipantBackgroundColor #EDF6FA
+skinparam sequenceParticipantBorderColor #376981
+skinparam sequenceGroupBackgroundColor #EDF6FA
+
+participant "Trip map\n(driver's browser)" as Map
+participant "Public API" as API
+database PostgreSQL as DB
+participant "Trip job\ncontroller" as Dispatch
+participant "Selected\nplanner worker" as Worker
+participant OSRM as OSRM
+
+Map -> API : POST /trip-plans
+API -> DB : Save QUEUED job, price revision\nand job deadline
+DB --> API : Job ID
+API --> Map : 202 Accepted + job ID
+
+par Dispatch while the job is pending
+  loop First attempt and up to one retry within the job deadline
+    Dispatch -> Worker : GET /health/ready (candidate workers)
+    Worker --> Dispatch : Ready worker IDs and nodes
+    Dispatch -> DB : Claim job for a ready, eligible worker
+    DB --> Dispatch : RUNNING job + new attempt ID
+    opt Planning inputs have not been pinned
+      Dispatch -> Worker : POST /planning-inputs
+      Worker --> Dispatch : Catalogue and observed quotes if configured
+      Dispatch -> DB : Pin inputs for the current attempt
+    end
+    opt Inputs are available
+      Dispatch -> Worker : POST /plan/pinned\nwith saved inputs and price revision
+      Worker -> OSRM : Request road routes
+      OSRM --> Worker : Route legs and geometry
+      Worker --> Dispatch : Plan or error
+    end
+    Dispatch -> DB : Finish using job ID and attempt ID
+    alt Current attempt returns a plan
+      DB -> DB : Record attempt and result as SUCCEEDED
+    else Retryable failure with budget remaining
+      DB -> DB : Record failed attempt and requeue the same job
+      note over Dispatch, Worker
+        Retry targets a different ready worker.
+      end note
+    else Terminal error or expired job deadline
+      DB -> DB : Record failure
+    end
+  end
+else Poll for status and result
+  loop Until the job reaches a terminal state
+    Map -> API : GET /trip-plans/{id}
+    API -> DB : Read job and attempt history
+    DB --> API : Status, result or error
+    API --> Map : Job view
+  end
+end
+
+note over DB, Dispatch
+  An attempt ID and deadline guard prevents a late result
+  from changing the job after the attempt expires.
+end note
+@enduml
