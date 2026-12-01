@@ -39,7 +39,8 @@ each phase. Keep other trip traffic idle during the scripted run.
    the restored worker completes a new public API trip.
 
 Grafana shows carbon intensity, reading age and freshness, the pod-to-node
-mapping, drain state, relocation outcomes, and job counts by state and node.
+mapping, drain state, and relocation outcomes. The public API's metrics
+provide queue depth, retries, latency, and completed and failed jobs by node.
 This mode uses the separate `fuel-stop-carbon` kind cluster and localhost
 ports 28010, 23000, 29090 (Prometheus), and 38001 (trip API). The readiness
 fault and test delay are confined to this overlay.
@@ -114,6 +115,9 @@ worker within its 90-second overall deadline.
 - **Worker process memory and CPU:** real process metrics from each worker's
   `/metrics` endpoint, discovered and scraped independently by Prometheus.
 - **Planning outcomes:** application requests; send trips to populate these.
+- **Trip jobs:** PostgreSQL queue depth, first-attempt and completion latency,
+  retry claims, and terminal outcomes by Kubernetes worker node. See
+  [how the job metrics are measured](monitoring.md#trip-job-lifecycle).
 - **Controller health / node readiness:** operational observations, not scenario
   inputs. A broken controller can leave the last placement in place.
 
@@ -153,6 +157,23 @@ It then temporarily runs two workers, waits for a job to enter its first
 attempt, and deletes that worker pod. It checks that the same job ID succeeds
 on attempt two on the standby node. The worker settings and scenario are
 restored when the script exits.
+
+Keep the monitoring stack running to verify the Grafana **Trip jobs** panels
+with this check. In Prometheus, run the following queries before and after the
+check and allow at least one five-second scrape after the retry completes.
+
+```promql
+fuel_job_queue_depth{job="fuel-stop-jobs"}
+fuel_job_first_attempt_seconds_count{job="fuel-stop-jobs"}
+fuel_job_retries_total{job="fuel-stop-jobs"}
+fuel_job_completion_seconds_count{job="fuel-stop-jobs"}
+fuel_job_outcomes_total{job="fuel-stop-jobs"}
+```
+
+The retry counter should increase by one. The interrupted trip contributes one
+first-attempt and one completion observation. Its successful outcome should
+increase the series for the standby node reported by the check. The check also
+submits a separate trip after verifying placement rollback.
 
 ```powershell
 $kc = Join-Path $PWD '.local/simulation/config'

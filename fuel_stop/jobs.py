@@ -182,13 +182,6 @@ class JobStore:
         with self.connect() as db:
             return bool(db.execute("DELETE FROM worker_drains WHERE prefix = %s", (prefix,)).rowcount)
 
-    def activity(self):
-        with self.connect() as db:
-            return db.execute("""
-                SELECT status, coalesce(worker_node, 'unassigned') AS node, count(*) AS jobs
-                FROM trip_jobs GROUP BY status, worker_node
-                """).fetchall()
-
     def claim(self, workers: dict[str, str]):
         with self.connect() as db:
             if not workers:

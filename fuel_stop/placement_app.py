@@ -91,8 +91,6 @@ class Placement:
         self.last_change = Gauge("fuel_placement_last_change_timestamp_seconds", "Last requested placement change", registry=self.registry)
         self.carbon_age = Gauge("fuel_sim_carbon_reading_age_seconds", "Age of simulated carbon reading", registry=self.registry)
         self.carbon_fresh = Gauge("fuel_sim_carbon_reading_fresh", "Carbon reading is fresh", registry=self.registry)
-        self.job_activity = Gauge("fuel_trip_jobs", "Stored trip jobs by status and last assigned node",
-                                  ["status", "node"], registry=self.registry)
         self.outcomes = Counter("fuel_placement_outcomes_total", "Placement lifecycle events",
                                 ["outcome"], registry=self.registry)
         for phase in ("drain_started", "drain_waiting", "drain_cancelled", "move_requested", "move_ready",
@@ -279,9 +277,6 @@ class Placement:
         if demo:
             self.carbon_age.set(max(0, now - reading.observed_at) if reading else float("nan"))
             self.carbon_fresh.set(bool(reading and reading.fresh(now)))
-            self.job_activity.clear()
-            for row in self.demo_jobs.activity():
-                self.job_activity.labels(row["status"], row["node"]).set(row["jobs"])
         for region, environment in environments.items():
             self.carbon.labels(region).set(environment["carbon_g_kwh"])
             self.price.labels(region).set(environment["price_eur_kwh"])
