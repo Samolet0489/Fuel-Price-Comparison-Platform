@@ -1,3 +1,30 @@
+# Two-node deployment acceptance, 1 December 2026
+
+The assessment accepts two virtual Kubernetes nodes. The
+`fuel-stop-two-node-acceptance` kind cluster ran the
+[K3s application overlay](../deploy/kubernetes/k3s) on one laptop. The cluster
+used Kubernetes v1.37.0. The runtime code matched commit `6f37c26`. PostgreSQL,
+OSRM, the public API, and the trip controller ran on node A. The two workers
+had separate Deployments and Services and ran the same worker image.
+
+The server-side dry run passed, all application workloads became ready,
+and the station endpoint returned 465 stations. The
+[two-worker acceptance script](../scripts/check_k3s_workers.py) submitted
+Vienna → Graz through the public API. Both jobs were `SUCCEEDED` with a
+192.4779 km direct route.
+
+| Virtual node | Worker pod | Completed job ID |
+|---|---|---|
+| `fuel-stop-two-node-acceptance-control-plane` (A) | `fuel-stop-worker-a-6dc79659cc-tjbj7` | `d8172a0a-b4a4-4d31-8843-7d4cc8b36801` |
+| `fuel-stop-two-node-acceptance-worker` (B) | `fuel-stop-worker-b-656c9f7995-b2srf` | `9adf4dd7-b23c-41cc-b1ef-0b471a46fa67` |
+
+Both pods reported the same image digest in Kubernetes,
+`sha256:88436d1f9822ae2580e5f1636a920dc184e2665c4fbc2b080dbd8365abfbe7b6`.
+This run verifies the overlay and dispatch across two virtual nodes. The
+[physical K3s setup](k3s-two-laptops.md) remains available for a two-machine lab.
+
+---
+
 # Automatic carbon demo, 28 November 2026
 
 The isolated `fuel-stop-carbon` kind cluster rolled out the mobile and reserve
