@@ -166,6 +166,7 @@ Production never falls back to replay routes or a public demo routing server.
 
 ## Understand and present it
 
+- [UML architecture diagrams](docs/architecture.md) cover use cases, the trip planning sequence, and the system components.
 - [Component walkthrough](docs/component-guide.md): adapter mapping, formulas, worked example and errors.
 - [Windows deployment guide](docs/deployment.md): preparation, Compose, local Python and troubleshooting.
 - [Kubernetes guide](docs/kubernetes.md): isolated local cluster, startup, storage and recovery checks.

@@ -1,5 +1,9 @@
 # Fuel-stop worker walkthrough
 
+This walkthrough describes the initial single-stop worker. See the [UML
+architecture diagrams](architecture.md) for the current job API, placement lab,
+and monitoring.
+
 ## Responsibility and boundary
 
 The future public API calls synchronous `POST /plan` on this private worker.
