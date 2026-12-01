@@ -189,3 +189,27 @@ execution still requires a separate storage/network/image distribution setup.
 - [Geofabrik Austria snapshots](https://download.geofabrik.de/europe/austria.html)
 - [OSM full-relation endpoint](https://wiki.openstreetmap.org/wiki/API_v0.6#Full:_GET_/api/0.6/%5Bway%7Crelation%5D/%23id/full)
 - [OSM attribution and ODbL](https://www.openstreetmap.org/copyright)
+
+## Automated deployment acceptance
+
+The GitHub workflow builds the planner worker and the shared API/controller
+image. It runs the existing checks and renders each Kubernetes overlay.
+
+The delivery job needs an agreed registry where Actions can publish and the
+cluster can pull, a target cluster reachable by the runner, and prepared
+OSRM and station data. The PostgreSQL Secret must be available in the
+target namespace. After CI passes on `main`, publish both images with the
+full commit SHA as their tag. Deploy those published versions, including
+the shared image in the API and controller init containers, and wait for
+the rollout to finish.
+
+Point this check at the deployed public API, using a local port-forward
+if the Service is internal:
+
+```powershell
+uv run --frozen python -u -m scripts.check_trip_jobs --direct-only --api-url http://127.0.0.1:18001
+```
+
+Acceptance requires a trip in the `SUCCEEDED` state with live road geometry,
+positive distance and duration, and a recorded job ID. Save the workflow
+run link with the rollout result and the job ID.
