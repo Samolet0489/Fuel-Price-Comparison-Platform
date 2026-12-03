@@ -1,49 +1,43 @@
 @startuml
-title FuelRoute software components
+title FuelRoute components
 skinparam shadowing false
-skinparam defaultFontName DejaVu Sans
-skinparam componentStyle uml2
-skinparam componentBackgroundColor #EDF6FA
-skinparam componentBorderColor #376981
-skinparam databaseBackgroundColor #EDF6FA
-skinparam databaseBorderColor #376981
-skinparam ArrowColor #294D61
-
+skinparam componentStyle rectangle
 component "Trip map" as Map
-
 package "Trip planning" {
   component "Public trip API" as API
-  component "Trip job controller" as Dispatch
-  database "PostgreSQL" as DB
-  component "Planner workers\n(same image)" as Worker
+  component "Job controller" as Jobs
+  database PostgreSQL as DB
+  component "Planner worker(s)" as Worker
   component "Local OSRM" as OSRM
-  artifact "Austrian station catalogue\nand country boundary" as Data
+  artifact "Boundary and station catalogue" as Data
+  component "Observed prices\n(optional feed or snapshot)" as Prices
 }
-
-package "Automatic placement lab" {
+package "Regional placement and monitoring (optional)" {
+  component "Placement controls" as Controls
   component "Simulated carbon feed" as Feed
-  component "Placement controller" as Placement
-  component "Prometheus" as Prom
-  component "Grafana" as Grafana
+  component "Placement API and controller" as Placement
+  component "Kubernetes API" as Kube
+  component Prometheus as Prom
+  component Grafana
 }
-
-component "Kubernetes API" as Kube
-
-Map ..> API : trips, stations, prices
-API ..> DB : jobs and price revision
-API ..> Worker : station catalogue endpoint
-Dispatch ..> DB : claim and record attempts
-Dispatch ..> Worker : readiness, inputs, plans
-Worker ..> OSRM : road routes
-Worker ..> Data : reads local files
-
-Feed ..> Placement : timestamped readings
-Dispatch ..> Placement : read carbon state
-Placement ..> DB : drain state and placement history
-Placement ..> Kube : observe pods and patch Deployment
-Grafana ..> Prom : query metrics
-Prom ..> Kube : discover planner pods
-Prom ..> Placement : scrape placement metrics
-Prom ..> API : scrape job metrics
-Prom ..> Worker : scrape planning metrics
+Map --> API : trips, stations, prices
+API --> DB : jobs and price revision
+API --> Worker : GET /stations
+Jobs --> DB : claim, pin inputs, finish
+Jobs --> Worker : probe and plan
+Worker --> OSRM : driving routes and distances
+Worker --> Data : read
+Worker --> Prices : sample observed quotes
+Worker ..> API : current revision for standalone\ngenerated-price requests
+Controls --> Placement : read state, set scenario
+Feed --> Placement : PUT /api/carbon
+Jobs ..> Placement : read configured carbon state
+Placement --> DB : drain state and events
+Placement --> Kube : observe pods, update scenario and placement
+Placement ..> Worker : check active plans during drain
+Grafana --> Prom : query
+Prom --> Kube : discover pods
+Prom --> API : job metrics
+Prom --> Worker : planner metrics
+Prom --> Placement : placement metrics
 @enduml

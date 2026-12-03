@@ -154,29 +154,3 @@ When at least two feasible stops have usable quotes, `runner_up` contains the ne
 stop under the same ranking rules, and `savings_eur` is the difference between
 the two displayed costs. Both fields are null without a second priced option.
 
-## Honest limits of this first component
-
-OSM is incomplete and can be outdated. Unknown fuel availability, unknown opening
-hours and private access are excluded. A 24/7 tag is not proof of live pump service,
-compatible payment or absence of temporary closure. Exact opening-hours evaluation,
-live service status and payment restrictions need additional station data. The
-current result states its restricted station scope rather than claiming to compare
-every Austrian station. OSM can represent one facility as several objects; the
-authorised feed must map its station IDs correctly and resolve duplicates.
-
-The worker checks matching local catalogue stations sequentially. The public API's
-controller uses a bounded worker timeout, so large searches can still time out.
-Local routing removes hosted-routing quotas but still uses CPU and memory.
-Optional Overpass diagnostics and price-source quotas remain.
-
-Saved cases intentionally use synthetic data with an explicit `replay` label.
-They prove calculations and contracts. They do not prove live provider coverage or
-licensed Austrian price availability. No fallback from a failed live request to a
-successful replay result occurs.
-
-## References
-
-- [OSRM route API contract](https://project-osrm.org/docs/v5.24.0/api/#route-service)
-- [OSRM Docker preparation](https://github.com/Project-OSRM/osrm-backend)
-- [Overpass area queries](https://dev.overpass-api.de/overpass-doc/en/full_data/area.html)
-- [OSM licence and attribution](https://www.openstreetmap.org/copyright)

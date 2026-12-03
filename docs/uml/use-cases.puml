@@ -2,28 +2,18 @@
 title FuelRoute use cases
 left to right direction
 skinparam shadowing false
-skinparam actorStyle awesome
-skinparam defaultFontName DejaVu Sans
-skinparam actorBorderColor #214B63
-skinparam usecaseBackgroundColor #EDF6FA
-skinparam usecaseBorderColor #376981
-
 actor Driver
-actor "Lab operator" as Operator
-
+actor Operator
 rectangle FuelRoute {
-  usecase "Plan a trip" as Plan
-  usecase "View route and\nrefuelling recommendation" as Result
-  usecase "Explore fuel stations\non the map" as Stations
-  usecase "Regenerate station prices\n(generated-price mode)" as Prices
-  usecase "Run the simulated\ncarbon scenario" as Demo
-  usecase "Inspect worker placement\nand trip activity" as Monitor
+  usecase "Plan trip and view route,\nfuel stops and cost" as Trip
+  usecase "Browse station catalogue" as Stations
+  usecase "Refresh generated prices" as Prices
+  usecase "Set regional placement conditions" as Scenario
+  usecase "Inspect worker location\nand job metrics" as Metrics
 }
-
-Driver -- Plan
-Driver -- Result
+Driver -- Trip
 Driver -- Stations
 Driver -- Prices
-Demo -- Operator
-Monitor -- Operator
+Scenario -- Operator
+Metrics -- Operator
 @enduml
