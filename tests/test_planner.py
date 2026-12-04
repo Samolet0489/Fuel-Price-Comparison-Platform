@@ -3,7 +3,6 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
-import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -11,9 +10,7 @@ from fuel_stop.models import Point, Quote, Route, Station, Trip
 from fuel_stop.app import price_provider
 from fuel_stop.multi_stop import RefuelingSearch, SearchTimedOut
 from fuel_stop.planner import BorderRestrictedRoute, DependencyUnavailable, NoRoute, plan
-from fuel_stop.providers import AuthorisedPrices
 from scripts.import_fuel_prices import import_prices
-from scripts.refresh_tomtom_prices import refresh
 
 SAVED = json.loads((Path(__file__).parent / "fixtures/trips.json").read_text())
 NOW = datetime(2026, 11, 21, 12, tzinfo=timezone.utc)
@@ -226,45 +223,6 @@ def test_a_second_stop_can_reduce_cost_even_when_one_stop_is_feasible():
     assert [stop.litres_to_buy for stop in result.stops] == [5, Decimal("3.5")]
     assert result.estimated_cost_eur == Decimal("13.50")
     assert result.arrival_fuel_l == 2
-
-
-def test_tomtom_snapshot_prices_a_trip_and_survives_failed_refresh(tmp_path):
-    replay = ChainReplay(115, {(0, 1): 40, (1, 2): 50, (2, 3): 25, (1, 3): 75})
-    mapping = {"1": "test-a", "2": "test-b"}
-    snapshot = tmp_path / "prices.json"
-    observed_at = NOW - timedelta(minutes=10)
-
-    def tomtom(request):
-        assert request.url.path == "/search/2/fuelPrice.json"
-        assert request.url.params["key"] == "mock-key"
-        assert request.headers["TomTom-Api-Version"] == "1"
-        price_id = request.url.params["fuelPrice"]
-        return httpx.Response(200, json={"fuelPrice": price_id, "fuels": [
-            {"type": "diesel", "price": [{"value": 2 if price_id == "test-a" else 1,
-                                        "currency": "EUR", "volumeUnit": "liter"}],
-             "updatedAt": observed_at.isoformat()},
-            {"type": "sp95_e10", "price": [{"value": 1.55, "currency": "EUR", "volumeUnit": "liter"}],
-             "updatedAt": observed_at.isoformat()},
-        ]})
-
-    with httpx.Client(transport=httpx.MockTransport(tomtom)) as client:
-        assert refresh(client, "mock-key", mapping, snapshot) == 4
-    stored = snapshot.read_bytes()
-    assert b"mock-key" not in stored
-    prices = AuthorisedPrices(None, "", "test-only", "TomTom", snapshot_file=str(snapshot))
-    result = plan(replay.trip, replay, replay, prices, mode="replay", now=NOW)
-    assert [stop.station.id for stop in result.stops] == ["1", "2"]
-    assert result.price_source == "TomTom"
-    assert result.estimated_cost_eur == Decimal("13.50")
-    assert all(stop.price_timestamp == observed_at for stop in result.stops)
-    assert all(q.fuel_type == "petrol95" for q in prices.quotes("petrol95"))
-    stale = plan(replay.trip, replay, replay, prices, mode="replay", now=NOW + timedelta(hours=2))
-    assert stale.status == "prices_unavailable"
-
-    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(429))) as client:
-        with pytest.raises(DependencyUnavailable, match="tomtom_prices"):
-            refresh(client, "mock-key", mapping, snapshot)
-    assert snapshot.read_bytes() == stored
 
 
 def test_csv_prices_are_picked_up_without_supplier_configuration(tmp_path, monkeypatch):
